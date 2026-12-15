@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "robot36"
+version = "0.1.0"
+description = "SSTV Robot36 decoder for weak satellite recordings: noise removal, damaged headers, combining receptions"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Federico Bonfiglio" }]
+requires-python = ">=3.9"
+dependencies = ["numpy", "scipy", "Pillow"]
+keywords = ["sstv", "robot36", "ham radio", "satellite", "decoder"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Communications :: Ham Radio",
+    "Topic :: Multimedia :: Sound/Audio :: Analysis",
+]
+
+[project.scripts]
+robot36 = "robot36:main"
+
+[tool.setuptools]
+py-modules = ["robot36"]

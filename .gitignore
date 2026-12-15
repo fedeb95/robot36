@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.egg-info/
+.venv/
+venv/
+# recordings and decoded images stay out of the repository
+*.wav
+*.mp3
+*.ogg
+*.flac
+*.png
+*.jpg
