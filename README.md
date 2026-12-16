@@ -7,6 +7,11 @@ file.
 It was written for passes of amateur satellites received with a handheld
 radio and a whip antenna, where the signal fades in and out.
 
+**By default it only decodes.** Every pixel comes from the received signal:
+nothing is repaired, interpolated or smoothed, and a line that was not
+received stays black. Cleanups are opt-in, and the program measures and
+reports what they do.
+
 ## Install
 
 Needs Python 3.9+ and, for formats other than WAV, `ffmpeg`.
@@ -23,48 +28,84 @@ Nothing to install? `robot36.py` is a single file: with `numpy`, `scipy` and
 ## Usage
 
 ```
-# A whole recorded pass: finds the transmissions and the noise-only stretches
-# by itself, decodes, and combines receptions of the same image.
-robot36 analyze pass.wav -o results/ [--format jpg]
+# A whole recorded pass: finds the transmissions by itself, decodes, and
+# combines receptions of the same image.
+robot36 analyze pass.wav -o results/ [--format jpg] [--cleanup]
 
 # Several separate recordings (or excerpts): align and combine.
-robot36 combine rec1.wav rec2.wav -o results/ [--noise pass.wav:50-110]
+robot36 combine rec1.wav rec2.wav -o results/ [--cleanup] [--noise pass.wav:50-110]
 
 # A single recording.
-robot36 decode rec.wav -o image.png [--noise FILE:START-END] [--start-line N]
+robot36 decode rec.wav -o image.png [--cleanup] [--start-line N]
+
+# Measure the decoder on a known image with real noise from a recording.
+robot36 bench --noise pass.wav:50-110 [--image test.png] [-o bench/]
 ```
 
-Common options:
+Options:
 
+- `--cleanup [LIST]`: opt-in cleanups, comma separated. A bare `--cleanup`
+  turns them all on; put it after the input file, or write `--cleanup=all`.
+  - `clicks`: repairs FM clicks (short drops of a weak signal) by interpolating
+    the frequency over them. Mostly useful when the signal is very weak: it
+    keeps the sync pulses readable. It can also fire on very sharp real
+    edges: check the mask.
+  - `noise`: subtracts the spectrum of a noise-only stretch. Needs `--noise`,
+    except with `analyze`, which finds noise-only stretches by itself.
+  - `image`: smooths each line in proportion to its measured noise, replaces
+    isolated impulsive pixels, smooths the colour (sent at half resolution).
 - `--noise FILE:START-END`: a stretch (in seconds) with noise only, no
-  transmission, used as the profile to subtract. `analyze` finds it by itself.
-- `--no-cleanup`: raw decoding, no cleanup at all.
+  transmission.
 - `--scale N`: pixel upscaling (e.g. 3 gives 960×720).
 - `--start-line N` (`decode` only): when the header is missing, the image line
   the recording starts at.
 
 Input files are only read. Nothing is ever overwritten: output files and
-folders must not exist yet.
+folders must not exist yet. `analyze` and `combine` also write a `report.txt`.
+
+## Measuring the results
+
+Every Robot36 line carries parts whose value is known in advance: the 1200 Hz
+sync pulse and the 1500 Hz porch after it. The quality report measures on
+them, so no reference image is needed:
+
+- **noise**: deviation from 1200 Hz inside the sync pulse, in grey levels out
+  of 255 (lower is better);
+- **edge**: width of the 1200→1500 Hz step, in pixels (lower is sharper).
+
+With `--cleanup` the report also gives the same numbers without cleanup, and
+each image gets a `_mask.png`:
+
+| colour | meaning |
+|---|---|
+| black | received and untouched |
+| grey | smoothed (brighter = more) |
+| red | reconstructed by the `clicks` cleanup |
+| yellow | replaced by the `image` cleanup |
+| blue | line not received |
+
+`bench` encodes a known image (by default a built-in test pattern) as Robot36,
+adds real noise taken from your recording at increasing levels, decodes it
+with each cleanup and reports how close the result is to the original (PSNR,
+separately for flat areas and for fine detail) next to the noise and edge
+measured by the report. Note that noise added to a clean signal does not
+reproduce exactly the clicks of a weak FM signal.
 
 ## What it does
 
-1. **FM demodulation** of the audio, with **click removal** (the short spikes
-   a weak FM signal produces).
-2. **Noise subtraction** (spectral) when a noise profile is available: each
-   transmission is decoded with and without it, and the version with more clean
-   lines is kept.
-3. **Sync pulses**: finds the line pulses, corrects the sound card clock error
+1. **FM demodulation**: band-pass 900–2450 Hz, instantaneous frequency,
+   low-pass 3 kHz. Linear filtering only.
+2. **Sync pulses**: finds the line pulses, corrects the sound card clock error
    (slanted images) and detects cuts in the audio.
-4. **Vertical position**: from the header, cross-checked with each line's
+3. **Vertical position**: from the header, cross-checked with each line's
    separator tone (1500 Hz on even lines) so colours come out right; without a
    header, by matching other receptions of the same image or from the sharp
-   start/end of the transmission.
-5. **Combining**: line-by-line average weighted by the noise measured on the
+   start/end of the transmission. These are estimates and are reported as such.
+4. **Combining**: line-by-line average weighted by the noise measured on the
    sync pulse, only when the similarity between receptions has a sharp peak.
    Different images of the same series (same title and overlay, different
    picture) are kept apart.
-6. **Image cleanup** scaled to each line's noise; colour is cleaned separately
-   (it is sent at half resolution).
+5. **Cleanups**, only if asked (see above).
 
 ## Limits
 
