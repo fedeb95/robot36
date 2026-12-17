@@ -84,6 +84,8 @@ keeps the code easy to follow.
 - Core: `numpy`, `scipy`, `Pillow`, `soundfile` (reads WAV, FLAC, OGG and
   MP3 with no external program; ffmpeg stays as a fallback for other formats).
 - GUI extra: `PySide6-Essentials`, `matplotlib`.
+- Orbit extra (time and pass geometry): `skyfield` (SGP4 propagation and
+  topocentric coordinates, MIT license).
 - Later, if the spectrogram needs to be faster with long recordings:
   `pyqtgraph`.
 
@@ -166,6 +168,53 @@ GUI's two-way linking rests on this.
 - Mark damaged lines as missing.
 - Upscaling (pixel and smooth).
 
+**Time and pass geometry**
+- Absolute time of every line: the start of the recording is read from the
+  file name (ISO 8601 in UTC, e.g. `UMKA-1_20261215T202807Z.wav`, as written
+  by the recording command in the README), from the WAV's Broadcast Wave
+  `bext` chunk when present, or typed in by the user; the timeline, the
+  measures and the report then show real times in UTC.
+- Satellite position for every line, from the satellite's orbital elements
+  (TLE) and the station's position: elevation, azimuth and range.
+- Correlation of the measures with the geometry:
+  - SNR and good/lost lines against elevation and against time, with the
+    predicted elevation curve drawn under the line strip;
+  - a sky plot (polar azimuth/elevation) of the pass, coloured by the
+    quality of each line: obstructions (buildings, trees) and the antenna's
+    pattern show up as directions where lines are lost;
+  - per transmission and per image: elevation and azimuth range, minimum
+    range.
+- Receiving location of each recording, needed for the pass geometry as much
+  as the time: a Maidenhead locator or latitude/longitude, and altitude. It
+  is part of the recording's notes (below), because the same user may
+  receive from different places (home, portable); by default it comes from
+  the chosen station profile. It stays on the user's computer and is never
+  sent anywhere.
+- TLE: downloaded from CelesTrak on request (only the satellite name or
+  NORAD number is sent), or loaded from a file. For old recordings the TLE
+  nearest to the date is needed: CelesTrak serves only current elements, so a
+  file from the user (e.g. from Space-Track) is accepted.
+- Doppler is not measured: on FM the carrier shift does not reach the audio
+  tones.
+
+**Reception notes**
+- Notes attached to a recording: satellite, downlink frequency, date and
+  start time, receiving location (locator or latitude/longitude, altitude),
+  station (radio, antenna, sound card, cable or interface, settings such as
+  volume and squelch), callsign, conditions, free text.
+- Station profiles: equipment and usual location described once and picked
+  from a list, so that results from different set-ups and places can be
+  compared.
+- Stored in a small text file next to the recording
+  (`pass.wav.spoletta.json`): the recording itself is never modified. The
+  satellite, start time and location fields feed the pass geometry
+  (orbital elements, time base, observer position).
+- When shared, the location can be left out or rounded to the 4-character
+  locator: images and reports exported for others do not carry the exact
+  position unless the user chooses so.
+- Copied into the report and into the saved images (PNG text chunks, JPEG
+  comment), so an image carries its context when it is shared.
+
 **Live reception** from the sound card during a pass, with the spectrogram
 scrolling and images forming line by line.
 
@@ -181,6 +230,9 @@ scrolling and images forming line by line.
 - Other SSTV modes (PD120 and PD180 used by the ISS, Martin, Scottie).
 - Doppler correction from orbital elements.
 - Automatic recording of scheduled passes.
+- Opening Audacity projects (`.aup3`, an SQLite database) directly: trims in
+  Audacity hide audio without deleting it, so the whole original recording
+  can be recovered from the project.
 
 ## 6. Quality and testing
 
@@ -223,7 +275,7 @@ does, and saves the images.
 - [x] Measures: SNR, longest good stretch, tone offset; per image and per
       transmission.
 - [x] Tests and CI on the three operating systems.
-- [ ] PyPI publishing; installers for Windows and Linux on GitHub Releases.
+- [x] PyPI publishing; installers for Windows and Linux on GitHub Releases.
 - [ ] README: installation per operating system, first launch of unsigned
       installers, screenshots.
 
@@ -235,17 +287,31 @@ does, and saves the images.
 - Noise stretch picked on the spectrogram; cleanups toggled live with
   measures and mask.
 
-### Milestone 3: post-processing and combining (v0.5)
+### Milestone 3: time and pass geometry (v0.5)
+
+- Start time from the file name, the `bext` chunk or typed in; UTC times in
+  the timeline, measures and report (`--start` on the command line).
+- Receiving location per recording (from the notes or the station
+  profile); TLE from CelesTrak or from a file.
+- Elevation, azimuth and range for every line; elevation curve under the
+  line strip; SNR against elevation; sky plot coloured by line quality.
+- Report: time, elevation and azimuth range of each transmission.
+- Reception notes and station profiles (section 5.1); the satellite, start
+  time and location in the notes select the orbital elements, the time base
+  and the observer position.
+
+### Milestone 4: post-processing and combining (v0.6)
 
 - Levels, contrast, saturation, missing lines, upscaling; all in the report.
 - Manual combining with the similarity measure.
 
-### Milestone 4: live reception (v0.6)
+### Milestone 5: live reception (v0.7)
 
 - Sound card input, scrolling spectrogram, images forming line by line,
-  automatic save.
+  automatic save. Live recordings are named with their UTC start time, so
+  milestone 3 applies to them directly.
 
-### Milestone 5: polish (v0.7 → 1.0)
+### Milestone 6: polish (v0.8 → 1.0)
 
 - Italian translation; signing; Flathub; performance work; documentation.
 

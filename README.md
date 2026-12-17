@@ -50,6 +50,21 @@ To try the development version from GitHub:
 
 WAV, FLAC, OGG and MP3 are read directly; other formats need `ffmpeg`.
 
+## Recording a pass
+
+Put the UTC start time in the file name: it is the only way to know later
+when each line was received (WAV files and Audacity projects do not store
+it). With the computer's clock synchronised (NTP), for example with `sox`:
+
+```
+rec -c 1 -r 44100 "UMKA-1_$(date -u +%Y%m%dT%H%M%SZ).wav"
+```
+
+Start a little before the satellite rises, stop with Ctrl+C after it sets,
+and keep this whole recording as it is: cutting its beginning moves every
+time in it. A future version of Spoletta will read this time and show, for
+every line, the real time and the satellite's elevation and azimuth.
+
 ## The application
 
 Open a recording of a pass (*File → Open*, or drag it onto the window).
