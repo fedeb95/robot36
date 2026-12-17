@@ -1,0 +1,251 @@
+# Spoletta: design and roadmap
+
+*Spoletta* is Italian for the shuttle of a loom: it weaves the cloth line
+after line, the way an SSTV image is built and the way this program weaves
+together the lines of several receptions of the same image.
+
+This document describes the program we are building towards, the decisions
+already taken, and the order in which we implement them. It is a living
+document: update it when a decision changes.
+
+## 1. Purpose
+
+Decode SSTV images from **weak satellite passes** recorded with simple
+equipment (a handheld radio and a whip antenna), where the signal fades in
+and out, the header is often damaged or missing, and the same image may be
+received more than once.
+
+Existing decoders (MMSSTV, QSSTV, slowrx, the Robot36 app) are built for
+strong, continuous signals and live use. Spoletta's niche is the recording
+of a whole pass, analysed afterwards, with results that can be trusted.
+
+## 2. Principles
+
+These hold for every version and every feature.
+
+1. **Decode, don't invent.** By default every pixel comes from the received
+   signal. Nothing is repaired, interpolated or smoothed; a line that was not
+   received stays black.
+2. **Cleanups are opt-in, measured and visible.** Each cleanup is a
+   parameter. Its effect is measured on the reference tones of every line
+   (noise, edge width), reported next to the values without cleanup, and
+   shown in a mask of the pixels it changed.
+3. **Estimates are labelled as estimates.** When a position or alignment is
+   inferred rather than read from the signal (no header, manual alignment),
+   the report says so.
+4. **Only images actually received.** Different images are never merged into
+   a collage. Receptions are combined only when they are measurably the same
+   image.
+5. **Inputs are never modified; outputs never overwrite anything.**
+6. **Every exported image comes with its report**: the parameters used and
+   the quality measures, so a result can be understood and reproduced.
+7. **Same program on Windows, macOS and Linux.**
+
+## 3. Users and distribution
+
+| Users | Channel | Notes |
+|---|---|---|
+| Python users, scripts, servers | PyPI: `pipx install spoletta` | command line; the GUI with the `gui` extra |
+| Everyone else | installers on the GitHub Releases page | double click, no Python, no terminal |
+
+Installers, built by GitHub Actions on each release:
+
+- **Windows**: `.exe` installer (and a portable `.zip`).
+- **macOS**: `.dmg` for Apple Silicon and for Intel.
+- **Linux**: AppImage; Flathub later.
+
+**Code signing**: the first releases are **unsigned**. The README explains
+how to open the program the first time (Windows SmartScreen: "More info" →
+"Run anyway"; macOS: right click → Open, or System Settings → Privacy &
+Security). Signing is an open decision (section 9).
+
+## 4. Architecture
+
+### 4.1 Package layout
+
+```
+spoletta/
+  __init__.py      version
+  core.py          audio, demodulation, sync, header, lines, placement,
+                   grouping, images, metrics, cleanups, saving
+  cli.py           command line (decode, combine, analyze, bench, gui)
+  bench.py         known-image test bench
+  view.py          the pass view (spectrogram, line strip, line detail,
+                   images), drawn on a matplotlib Figure
+  app.py           desktop application (PySide6): window, menus, dialogs,
+                   background decoding
+tests/             pytest, synthetic signals only
+packaging/         PyInstaller spec, icons, installer scripts
+docs/              this document
+```
+
+`core.py` will be split further (audio, demod, geometry, image, metrics)
+when the staged pipeline of section 4.3 is introduced; until then one module
+keeps the code easy to follow.
+
+### 4.2 Dependencies
+
+- Core: `numpy`, `scipy`, `Pillow`, `soundfile` (reads WAV, FLAC, OGG and
+  MP3 with no external program; ffmpeg stays as a fallback for other formats).
+- GUI extra: `PySide6-Essentials`, `matplotlib`.
+- Later, if the spectrogram needs to be faster with long recordings:
+  `pyqtgraph`.
+
+PySide6 (Qt, LGPL) is compatible with the MIT license of Spoletta, also in
+the bundled installers.
+
+### 4.3 Decoding pipeline
+
+```
+recording ─► transmissions ─► demodulation ─► sync pulses / line period
+          ─► segments ─► header & parity ─► lines (Y, C, noise, time)
+          ─► placement & grouping ─► images (+ optional cleanups) ─► export
+```
+
+Today the whole pipeline runs at once (about 2 minutes for a 7-minute pass).
+To change geometry in real time (milestone 2), the stages become cached
+objects: demodulation and sync run once; changing a vertical offset, the
+line period or a horizontal shift only re-runs the stages after it, in a
+fraction of a second.
+
+### 4.4 Data model
+
+- **Pass**: the recording (samples, sample rate, source file).
+- **Transmission**: a stretch of the pass with Robot36 activity; offset in the
+  pass; demodulated frequency.
+- **Segment**: phase-consistent run of lines inside a transmission (a cut in
+  the audio starts a new one); line period; parity; placement (`base`) and
+  whether it was read from the header or estimated.
+- **Line**: luminance, chroma, separator tone, sync-pulse noise, time in the
+  pass, reconstructed fraction.
+- **Image**: the segments that form it, the planes, the mask, the statistics.
+
+Every line knows where it is in the audio and where it is in the image: the
+GUI's two-way linking rests on this.
+
+### 4.5 Application
+
+- The decoding runs in a background thread, with progress and cancel; the
+  window never freezes.
+- Settings (last folder, cleanups, window layout) are stored with Qt's
+  `QSettings` in the standard place of each operating system.
+- The command line stays complete and scriptable: every result the GUI
+  produces can be produced from the command line.
+
+## 5. Features
+
+### 5.1 Decided
+
+**Timeline** (exists in the matplotlib prototype)
+- Spectrogram of the whole pass with the transmissions found.
+- Strip with one mark per decoded line, coloured by measured noise.
+- Demodulated frequency of the selected line against the reference tones.
+- Decoded images; two-way linking between audio time and image line;
+  keyboard navigation.
+
+**Files**
+- Open a recording from a dialog (and by drag and drop).
+- Save the images found into a folder chosen by the user, with masks and
+  report; never overwriting.
+
+**Interactive decoding parameters**
+- Geometry, judged by eye with the result updated live: vertical position of
+  each segment, line period (slant), horizontal shift, segment boundaries.
+- Noise-only stretch picked on the spectrogram for the noise cleanup.
+- Cleanups switched on and off, with the measures and the mask always shown
+  next to the image.
+- Manual combining of two receptions, with the measured similarity shown.
+
+**Post-processing** (all recorded in the report)
+- Levels and contrast; colour saturation.
+- Mark damaged lines as missing.
+- Upscaling (pixel and smooth).
+
+**Live reception** from the sound card during a pass, with the spectrogram
+scrolling and images forming line by line.
+
+**Localisation**: English interface, Italian translation.
+
+### 5.2 Excluded
+
+- AI upscaling or any generative "enhancement": it invents detail.
+- Collages of different images.
+
+### 5.3 Candidates (not decided)
+
+- Other SSTV modes (PD120 and PD180 used by the ISS, Martin, Scottie).
+- Doppler correction from orbital elements.
+- Automatic recording of scheduled passes.
+
+## 6. Quality and testing
+
+- **Unit tests** on synthetic signals: header and VIS, line period, parity,
+  placement, overwrite protection.
+- **Regression test** built on the bench: a known test pattern is encoded,
+  noise is added at fixed levels, and the decoded image must stay within a
+  PSNR threshold. Any change that degrades decoding on any operating system
+  fails the build.
+- **Pixel-identity check** when refactoring: the outputs of the previous
+  version and the new one are compared pixel by pixel.
+- Real recordings are not stored in the repository.
+
+## 7. Release process
+
+1. Versions follow semantic versioning; each release has a changelog entry.
+2. A tag `vX.Y.Z` on `main` starts GitHub Actions:
+   - tests on Windows, macOS and Linux;
+   - wheel and source package → PyPI (Trusted Publishing, no stored password);
+   - PyInstaller builds on each operating system → installers attached to the
+     GitHub Release.
+3. Development happens on branches; `main` always holds the last release.
+
+## 8. Roadmap
+
+### Milestone 1: first release (v0.3.0)
+
+Goal: a program anyone can install, that does what the matplotlib prototype
+does, and saves the images.
+
+- [x] Package layout of section 4.1; `soundfile` for audio.
+- [x] Desktop application (PySide6) embedding the current pass view:
+      open a recording, decoding in the background with progress,
+      the timeline, the images.
+- [x] Save the images found (with masks with cleanups, and `report.txt`) into
+      a folder chosen by the user.
+- [x] Cleanups selectable before decoding, as on the command line.
+- [x] Command line unchanged (`spoletta decode | combine | analyze | bench | gui`).
+- [ ] Tests and CI on the three operating systems.
+- [ ] PyPI publishing; installers for Windows, macOS, Linux on GitHub Releases.
+- [ ] README: installation per operating system, first launch of unsigned
+      installers, screenshots.
+
+### Milestone 2: interactive geometry (v0.4)
+
+- Staged, cached pipeline (section 4.3).
+- Live controls for vertical position, slant, horizontal shift, segment
+  boundaries.
+- Noise stretch picked on the spectrogram; cleanups toggled live with
+  measures and mask.
+
+### Milestone 3: post-processing and combining (v0.5)
+
+- Levels, contrast, saturation, missing lines, upscaling; all in the report.
+- Manual combining with the similarity measure.
+
+### Milestone 4: live reception (v0.6)
+
+- Sound card input, scrolling spectrogram, images forming line by line,
+  automatic save.
+
+### Milestone 5: polish (v0.7 → 1.0)
+
+- Italian translation; signing; Flathub; performance work; documentation.
+
+## 9. Open decisions
+
+- **Code signing**: Apple Developer Program (about 99 USD a year) for macOS;
+  a free open-source signing service (e.g. SignPath) or a paid certificate
+  for Windows.
+- **PyPI account**: the project owner creates it and enables Trusted
+  Publishing for the GitHub repository.
+- **Icon and logo**: a stylised shuttle crossing coloured scan lines.
