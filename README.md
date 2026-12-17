@@ -1,17 +1,16 @@
 # Spoletta
 
+An **SSTV Robot36** decoder for noisy recordings: it gets the most out of a
+weak signal that fades in and out, with a damaged or missing header (VIS),
+and it measures how good the result is. It comes as a desktop application
+for Windows, macOS and Linux, and as a command-line tool.
+
+It was written for recordings of whole amateur satellite passes, analysed
+after the pass, which may hold several transmissions in one file.
+
 *Spoletta* is Italian for the shuttle of a loom, which carries the thread
 back and forth and weaves the cloth line after line, the way an SSTV image is
-built, and the way this program weaves together the lines of several
-receptions of the same image.
-
-An **SSTV Robot36** decoder built for weak satellite recordings: noisy
-signal, damaged or missing header (VIS), several transmissions in one file.
-It comes as a desktop application for Windows, macOS and Linux, and as a
-command-line tool.
-
-It was written for passes of amateur satellites received with a handheld
-radio and a whip antenna, where the signal fades in and out.
+built.
 
 **By default it only decodes.** Every pixel comes from the received signal:
 nothing is repaired, interpolated or smoothed, and a line that was not
@@ -103,15 +102,16 @@ the *Decoding* menu and apply when the recording is decoded (again).
 ## Command line
 
 ```
-# A whole recorded pass: finds the transmissions by itself, decodes, and
-# combines receptions of the same image.
-spoletta analyze pass.wav -o results/ [--format jpg] [--cleanup]
-
-# Several separate recordings (or excerpts): align and combine.
-spoletta combine rec1.wav rec2.wav -o results/ [--cleanup] [--noise pass.wav:50-110]
-
 # A single recording.
 spoletta decode rec.wav -o image.png [--cleanup] [--start-line N]
+
+# A whole recorded pass: finds the transmissions by itself and decodes them
+# (if the same image was received more than once, the receptions are combined).
+spoletta analyze pass.wav -o results/ [--format jpg] [--cleanup]
+
+# Optional: several separate recordings (or excerpts) of the same image,
+# aligned and combined.
+spoletta combine rec1.wav rec2.wav -o results/ [--cleanup] [--noise pass.wav:50-110]
 
 # Measure the decoder on a known image with real noise from a recording.
 spoletta bench --noise pass.wav:50-110 [--image test.png] [-o bench/]

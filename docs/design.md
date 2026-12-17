@@ -1,8 +1,7 @@
 # Spoletta: design and roadmap
 
 *Spoletta* is Italian for the shuttle of a loom: it weaves the cloth line
-after line, the way an SSTV image is built and the way this program weaves
-together the lines of several receptions of the same image.
+after line, the way an SSTV image is built.
 
 This document describes the program we are building towards, the decisions
 already taken, and the order in which we implement them. It is a living
@@ -10,10 +9,9 @@ document: update it when a decision changes.
 
 ## 1. Purpose
 
-Decode SSTV images from **weak satellite passes** recorded with simple
-equipment (a handheld radio and a whip antenna), where the signal fades in
-and out, the header is often damaged or missing, and the same image may be
-received more than once.
+Decode SSTV images from **noisy recordings of weak satellite passes**, where
+the signal fades in and out and the header is often damaged or missing.
+Combining several receptions of the same image is an optional extra.
 
 Existing decoders (MMSSTV, QSSTV, slowrx, the Robot36 app) are built for
 strong, continuous signals and live use. Spoletta's niche is the recording

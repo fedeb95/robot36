@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "spoletta"
 dynamic = ["version"]
-description = "SSTV Robot36 decoder for weak satellite recordings: damaged headers, combined receptions, measured opt-in cleanups"
+description = "SSTV Robot36 decoder for noisy recordings of weak satellite signals, with measured quality and opt-in cleanups"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
