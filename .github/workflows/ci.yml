@@ -2,7 +2,9 @@ name: tests
 
 on:
   push:
-    branches: ["**"]
+    # on main and on tags the build workflow runs these tests itself: running
+    # them twice only doubles the wait for a macOS runner
+    branches-ignore: [main]
   pull_request:
   workflow_call:
 
