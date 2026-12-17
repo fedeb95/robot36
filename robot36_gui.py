@@ -9,8 +9,10 @@ Bottom: the decoded images.
 
 Click on the spectrogram or the line strip to see which image line that
 moment became; click on an image to see where its line is in the audio.
-Keys: m = show/hide the mask of modified pixels (with --cleanup),
-left/right = previous/next line, Home = whole recording.
+Keys: left/right = previous/next line in the audio, up/down = line above/below
+in the image (with Shift: 10 lines), Home = whole recording,
+m = show/hide the mask of modified pixels (with --cleanup).
+Moving with the keys zooms the spectrogram to a few seconds around the line.
 The matplotlib toolbar zooms and pans; clicks select only when no tool is on.
 
 Nothing here changes the decoding: it shows what 'analyze' does.
@@ -28,6 +30,7 @@ from scipy.signal import resample_poly, spectrogram
 SPEC_MAX_HZ = 3000
 NOISE_SCALE = (0, 300)   # sync-pulse noise (Hz) mapped onto the colour scale
 LINE_CMAP = "RdYlGn_r"
+ZOOM_S = 8               # seconds shown around the line when moving with the keys
 
 
 def mmss(t, _pos=None):
@@ -106,7 +109,7 @@ class PassView:
         for k, (p, q) in enumerate(self.tx):
             self.ax_spec.axvspan(p / self.fs, q / self.fs, color="c", alpha=0.08)
             self.ax_spec.text(p / self.fs, SPEC_MAX_HZ * 0.97, f" tx{k + 1}", color="c",
-                              va="top", fontsize=9)
+                              va="top", fontsize=9, clip_on=True)
         self.ax_spec.set_ylabel("Hz")
         self.ax_spec.set_title(f"{self.title}: spectrogram (lines at 1200, 1500 and 2300 Hz)",
                                fontsize=10)
@@ -130,6 +133,7 @@ class PassView:
         for i, d in enumerate(self.images):
             ax = self.ax_img[i]
             self.img_art.append(ax.imshow(d["im"], interpolation="nearest"))
+            ax.set_autoscale_on(False)      # markers outside must not move the limits
             st = d["stats"]
             ax.set_title(f"image {i + 1}: {st['lines']}/240 lines"
                          + (f", {100 * st['reconstructed']:.0f}% reconstructed"
@@ -138,9 +142,15 @@ class PassView:
             ax.set_ylabel("line")
         self.marks = []
         self.status = fig.text(0.01, 0.005, "Click the spectrogram, the line strip or an "
-                               "image. Keys: left/right = line, Home = whole recording"
+                               "image. Keys: left/right = line in the audio, up/down = line in the image "
+                               "(Shift = 10), Home = whole recording"
                                + (", m = mask" if self.cleanup else ""), fontsize=9)
         self.draw_line_detail()
+        # the toolbar's Home button returns to this view (whole recording), also
+        # after the keys have zoomed in
+        tb = getattr(fig.canvas, "toolbar", None)
+        if tb is not None and hasattr(tb, "push_current"):
+            tb.push_current()
         fig.canvas.mpl_connect("button_press_event", self.on_click)
         fig.canvas.mpl_connect("key_press_event", self.on_key)
         return fig
@@ -178,7 +188,7 @@ class PassView:
         ax.set_title(f"line at {mmss(self.lt[i])} ({r.name}): {where}; sync-pulse noise "
                      f"{noise:.0f} Hz ({quality})", fontsize=9)
 
-    def select(self, i, recentre=False):
+    def select(self, i, recentre=False, zoom=False):
         self.sel = i
         for m in self.marks:
             m.remove()
@@ -197,12 +207,19 @@ class PassView:
                                              alpha=0.5 if j == i else 0.25, lw=0))
         if self.lg[i] >= 0:
             ax = self.ax_img[self.lg[i]]
-            self.marks.append(ax.axhline(self.ly[i], color="c", lw=1))
+            self.marks.append(ax.axhline(self.ly[i], color="c", lw=1.2))
+            for xx, mk in ((-4, ">"), (self.r36.W + 3, "<")):   # arrows at both sides
+                self.marks += ax.plot([xx], [self.ly[i]], marker=mk, color="c", ms=7,
+                                      clip_on=False)
         if recentre:
             lo, hi = self.ax_spec.get_xlim()
-            if not lo <= t <= hi:
-                w = hi - lo
-                self.ax_spec.set_xlim(t - w / 2, t + w / 2)
+            w = hi - lo
+            if zoom and w > ZOOM_S * 2:
+                w = ZOOM_S          # keyboard: zoom in so that moving one line shows
+            if zoom or not lo <= t <= hi:
+                if not lo + w * 0.15 <= t <= lo + w * 0.85 or hi - lo != w:
+                    lo = min(max(0.0, t - w / 2), max(0.0, len(self.x) / self.fs - w))
+                    self.ax_spec.set_xlim(lo, lo + w)
         others = len(same) - 1
         self.status.set_text(
             f"{mmss(t)}: " + (f"image {self.lg[i] + 1}, line {self.ly[i]}"
@@ -243,12 +260,42 @@ class PassView:
             else:
                 self.select(int(cand[np.argmin(self.ln[cand])]), recentre=True)
 
+    def first_visible(self):
+        lo, hi = self.ax_spec.get_xlim()
+        vis = np.flatnonzero((self.lt >= lo) & (self.lt <= hi) & (self.lg >= 0))
+        return int(vis[0]) if len(vis) else (0 if len(self.lt) else None)
+
+    def step_image(self, n):
+        """Move n lines up/down in the image of the selected line."""
+        i = self.sel
+        gi, y = self.lg[i], self.ly[i]
+        if gi < 0:
+            return None
+        step = 1 if n > 0 else -1
+        target = y + n
+        while 0 <= target < self.r36.H:
+            cand = np.flatnonzero((self.lg == gi) & (self.ly == target))
+            if len(cand):
+                return int(cand[np.argmin(self.ln[cand])])
+            target += step          # line not received: skip it
+        return None
+
     def on_key(self, ev):
-        if ev.key in ("left", "right") and self.sel is not None:
-            k = self.sel + (1 if ev.key == "right" else -1)
-            if 0 <= k < len(self.lt):
-                self.select(k, recentre=True)
-        elif ev.key == "home":
+        key = ev.key or ""
+        base = key.replace("shift+", "")
+        if base in ("left", "right", "up", "down"):
+            if self.sel is None:
+                k = self.first_visible()
+            else:
+                n = (10 if key.startswith("shift+") else 1) * (1 if base in ("right", "down") else -1)
+                if base in ("left", "right"):     # previous/next line in the audio
+                    k = self.sel + n
+                    k = k if 0 <= k < len(self.lt) else None
+                else:                             # line above/below in the image
+                    k = self.step_image(n)
+            if k is not None:
+                self.select(k, recentre=True, zoom=True)
+        elif key == "home":
             self.ax_spec.set_xlim(0, len(self.x) / self.fs)
             self.fig.canvas.draw_idle()
         elif ev.key == "m" and self.cleanup:
