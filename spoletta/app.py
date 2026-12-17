@@ -1,5 +1,5 @@
 """Spoletta desktop application (PySide6): open a recording, decode it in the
-background, explore it in the pass view, save the images found."""
+background, work on one image at a time, save the images found."""
 
 import os
 import sys
@@ -12,7 +12,8 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolb
 from matplotlib.figure import Figure
 
 from . import __version__, core
-from .view import PassResult, PassView, metrics_html
+from .view import (PassResult, Workspace, draw_overview, image_colour, image_metrics_html,
+                   image_sources, metrics_html)
 
 AUDIO_FILTER = "Audio (*.wav *.flac *.ogg *.mp3 *.WAV *.FLAC *.OGG *.MP3);;All files (*)"
 CLEANUP_LABELS = {
@@ -22,26 +23,33 @@ CLEANUP_LABELS = {
 }
 HELP_TEXT = """<h3>Using Spoletta</h3>
 <p><b>Open</b> a recording of a satellite pass (File &rarr; Open, or drag the file
-onto the window). Spoletta finds the Robot36 transmissions, decodes them and
-shows:</p>
-<ul>
-<li>the <b>spectrogram</b> of the whole recording, with the transmissions found;</li>
-<li>a <b>strip</b> with one mark per decoded line: green = good, red = lost,
-grey = not placed in any image;</li>
-<li>the demodulated frequency of the <b>selected line</b> against the Robot36 tones;</li>
-<li>the decoded <b>images</b>.</li>
-</ul>
-<p>Click the spectrogram or the strip to see which image line that moment became;
-click an image to see where its line is in the audio.</p>
+onto the window). Spoletta finds the Robot36 transmissions and decodes them.</p>
+<p>At the top, the <b>whole recording</b>: the spectrogram, coloured bars showing
+which image each transmission became, and one mark per decoded line (green =
+good, red = lost, grey = not placed in any image).</p>
+<p>Below, <b>one image at a time</b>: the list of images on the left (click to
+choose, or PgUp/PgDn), the image in the middle, its measures and the detail of
+the selected line on the right. <b>View &rarr; Overview</b> shows all the images
+together with the full table of measures; click an image to work on it.</p>
+<p>Click the spectrogram or the line strip to see which image line that moment
+became (the image is chosen for you); click the image to see where its line is
+in the audio. The mouse wheel zooms the spectrogram and the image;
+double-click the image to see it whole.</p>
 <p><b>Keys</b> (click the plots first): left/right = previous/next line in the
-audio, up/down = line above/below in the image, Shift = 10 lines, Home = whole
-recording, M = mask of modified pixels (when cleanups are on). The toolbar
-zooms and pans; turn the tool off to select again.</p>
+audio, up/down = line above/below in the image, Shift = 10 lines, PgUp/PgDn =
+previous/next image, Home = whole view, M = mask of modified pixels (when
+cleanups are on).</p>
 <p><b>Cleanups</b> are off by default: every pixel then comes from the received
 signal. Turn them on in the Decoding menu and decode again; their effect is
-measured in the report and shown in the mask.</p>
+measured and shown in the mask.</p>
 <p><b>Save images</b> writes the images, the masks and the report into a new
 folder inside the folder you choose. Nothing is ever overwritten.</p>"""
+
+
+def to_qimage(a):
+    a = a.copy(order="C")
+    h, w = a.shape[:2]
+    return QtGui.QImage(a.data, w, h, 3 * w, QtGui.QImage.Format.Format_RGB888).copy()
 
 
 class Worker(QtCore.QThread):
@@ -89,34 +97,90 @@ def action(menu, text, slot=None, shortcut=None):
     return a
 
 
+def canvas(fig):
+    c = FigureCanvasQTAgg(fig)
+    c.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
+    c.setMinimumSize(80, 80)
+    return c
+
+
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
         self.settings = QtCore.QSettings("Spoletta", "Spoletta")
-        self.result = self.view = self.worker = None
+        self.result = self.ws = self.worker = None
         self.path = None
         self.smoke_out = None   # self-test of packaged builds: save here, then quit
         self.setWindowTitle("Spoletta")
-        self.resize(1280, 900)
+        self.resize(1360, 920)
         self.setAcceptDrops(True)
 
-        # central area: welcome page / plots
-        self.stack = QtWidgets.QStackedWidget()
+        # figures
+        self.fig_time = Figure(figsize=(12, 2.4))
+        self.fig_img = Figure(figsize=(6, 4.5))
+        self.fig_line = Figure(figsize=(4, 2))
+        self.fig_over = Figure(figsize=(12, 6))
+        self.cv_time, self.cv_img = canvas(self.fig_time), canvas(self.fig_img)
+        self.cv_line, self.cv_over = canvas(self.fig_line), canvas(self.fig_over)
+        self.cv_over.mpl_connect("button_press_event", self.on_click_overview)
+        self.toolbar = NavigationToolbar2QT(self.cv_time, self)
+        self.toolbar.setObjectName("navigation")
+        self.toolbar.setWindowTitle("Spectrogram zoom")
+
+        # left: list of images
+        self.img_list = QtWidgets.QListWidget()
+        self.img_list.setViewMode(QtWidgets.QListView.ViewMode.IconMode)
+        self.img_list.setFlow(QtWidgets.QListView.Flow.TopToBottom)
+        self.img_list.setWrapping(False)
+        self.img_list.setMovement(QtWidgets.QListView.Movement.Static)
+        self.img_list.setResizeMode(QtWidgets.QListView.ResizeMode.Adjust)
+        self.img_list.setIconSize(QtCore.QSize(160, 120))
+        self.img_list.setGridSize(QtCore.QSize(176, 190))
+        self.img_list.setWordWrap(True)
+        self.img_list.setFixedWidth(196)
+        self.img_list.currentRowChanged.connect(self.on_list_row)
+        # right: measures of the image and selected line
+        self.measures = QtWidgets.QTextBrowser()
+        self.measures.setOpenExternalLinks(True)
+        right = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
+        right.addWidget(self.measures)
+        right.addWidget(self.cv_line)
+        right.setStretchFactor(0, 3)
+        right.setStretchFactor(1, 2)
+        work = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
+        work.addWidget(self.img_list)
+        work.addWidget(self.cv_img)
+        work.addWidget(right)
+        work.setStretchFactor(0, 0)
+        work.setStretchFactor(1, 3)
+        work.setStretchFactor(2, 2)
+        work.setSizes([196, 720, 440])
+        # overview page: all images and the full table
+        self.all_measures = QtWidgets.QTextBrowser()
+        over = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
+        over.addWidget(self.cv_over)
+        over.addWidget(self.all_measures)
+        over.setStretchFactor(0, 3)
+        over.setStretchFactor(1, 2)
+        over.setSizes([420, 300])
+        self.pages = QtWidgets.QStackedWidget()
+        self.pages.addWidget(work)
+        self.pages.addWidget(over)
+        main = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
+        main.addWidget(self.cv_time)
+        main.addWidget(self.pages)
+        main.setStretchFactor(0, 1)
+        main.setStretchFactor(1, 3)
+        main.setSizes([230, 650])
+        self.main = main
+
         welcome = QtWidgets.QLabel(
             "<h2>Spoletta</h2><p>SSTV Robot36 decoder for weak satellite recordings</p>"
             "<p>Open a recording with <b>File &rarr; Open</b> or drag it here.</p>")
         welcome.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        self.stack = QtWidgets.QStackedWidget()
         self.stack.addWidget(welcome)
-        self.fig = Figure(figsize=(12, 10), layout="constrained")
-        self.canvas = FigureCanvasQTAgg(self.fig)
-        self.canvas.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
-        self.toolbar = NavigationToolbar2QT(self.canvas, self)
-        page = QtWidgets.QWidget()
-        lay = QtWidgets.QVBoxLayout(page)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(self.toolbar)
-        lay.addWidget(self.canvas)
-        self.stack.addWidget(page)
+        self.stack.addWidget(main)
         self.setCentralWidget(self.stack)
 
         # report panel
@@ -126,16 +190,8 @@ class MainWindow(QtWidgets.QMainWindow):
         dock = QtWidgets.QDockWidget("Report", self)
         dock.setObjectName("report")
         dock.setWidget(self.report)
-        self.metrics = QtWidgets.QTextBrowser()
-        self.metrics.setPlaceholderText("The measures of the decoded recording appear here.")
-        mdock = QtWidgets.QDockWidget("Measures", self)
-        mdock.setObjectName("measures")
-        mdock.setWidget(self.metrics)
-        self.addDockWidget(QtCore.Qt.DockWidgetArea.BottomDockWidgetArea, mdock)
         self.addDockWidget(QtCore.Qt.DockWidgetArea.BottomDockWidgetArea, dock)
-        self.tabifyDockWidget(mdock, dock)
-        mdock.raise_()
-        self.resizeDocks([mdock], [230], QtCore.Qt.Orientation.Vertical)
+        dock.hide()
 
         # status bar: progress and cancel
         self.bar = QtWidgets.QProgressBar(maximumWidth=260, maximum=1000)
@@ -146,7 +202,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.statusBar().addPermanentWidget(self.bar)
         self.statusBar().addPermanentWidget(self.cancel_btn)
 
-        # menus
+        # menus and toolbar
         m = self.menuBar().addMenu("&File")
         self.act_open = action(m, "&Open recording...", self.open_dialog,
                                QtGui.QKeySequence.StandardKey.Open)
@@ -169,11 +225,41 @@ class MainWindow(QtWidgets.QMainWindow):
         info = action(m, "Cleanups are off by default: every pixel comes from the signal")
         info.setEnabled(False)
         m = self.menuBar().addMenu("&View")
-        m.addAction(mdock.toggleViewAction())
+        group = QtGui.QActionGroup(self)
+        self.act_image = action(m, "&One image", lambda: self.show_page(0),
+                                QtGui.QKeySequence("Ctrl+1"))
+        self.act_over = action(m, "O&verview of all images", lambda: self.show_page(1),
+                               QtGui.QKeySequence("Ctrl+2"))
+        for a in (self.act_image, self.act_over):
+            a.setCheckable(True)
+            group.addAction(a)
+        self.act_image.setChecked(True)
+        m.addSeparator()
+        self.act_prev = action(m, "&Previous image", lambda: self.step_image(-1),
+                               QtGui.QKeySequence("PgUp"))
+        self.act_next = action(m, "&Next image", lambda: self.step_image(1),
+                               QtGui.QKeySequence("PgDown"))
+        self.act_mask = action(m, "Show the &mask of modified pixels", self.toggle_mask,
+                               QtGui.QKeySequence("M"))
+        self.act_mask.setCheckable(True)
+        m.addSeparator()
         m.addAction(dock.toggleViewAction())
         m = self.menuBar().addMenu("&Help")
         action(m, "&How to use", self.show_help, QtGui.QKeySequence.StandardKey.HelpContents)
         action(m, "&About Spoletta", self.show_about)
+
+        tb = self.addToolBar("Main")
+        tb.setObjectName("main")
+        tb.setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        st = self.style()
+        self.act_open.setIcon(st.standardIcon(QtWidgets.QStyle.StandardPixmap.SP_DialogOpenButton))
+        self.act_save.setIcon(st.standardIcon(QtWidgets.QStyle.StandardPixmap.SP_DialogSaveButton))
+        tb.addAction(self.act_open)
+        tb.addAction(self.act_save)
+        tb.addSeparator()
+        tb.addAction(self.act_image)
+        tb.addAction(self.act_over)
+        self.addToolBar(self.toolbar)
         self.update_actions()
         geo = self.settings.value("geometry")
         if geo is not None:
@@ -187,9 +273,16 @@ class MainWindow(QtWidgets.QMainWindow):
         return self.worker is not None
 
     def update_actions(self):
+        has = self.result is not None and not self.busy()
         self.act_open.setEnabled(not self.busy())
-        self.act_save.setEnabled(self.result is not None and not self.busy())
+        self.act_save.setEnabled(has)
         self.act_again.setEnabled(self.path is not None and not self.busy())
+        n = len(self.result.images) if self.result is not None else 0
+        for a in (self.act_image, self.act_over):
+            a.setEnabled(has)
+        self.act_prev.setEnabled(has and n > 1)
+        self.act_next.setEnabled(has and n > 1)
+        self.act_mask.setEnabled(has and bool(self.result.cleanup))
 
     def cleanups_changed(self):
         self.settings.setValue("cleanups", ",".join(sorted(self.cleanups())))
@@ -214,7 +307,6 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self.path = path
         self.report.clear()
-        self.metrics.clear()
         self.setWindowTitle(f"Spoletta - {os.path.basename(path)}")
         self.worker = Worker(path, self.cleanups(), noise_spec)
         self.worker.progress.connect(self.on_progress)
@@ -239,28 +331,90 @@ class MainWindow(QtWidgets.QMainWindow):
         self.statusBar().showMessage(text + "...")
 
     def on_done(self, res):
-        if self.view is not None:
-            self.view.disconnect()
-        self.result = res
-        self.view = PassView(res, self.fig, self.show_view_status)
-        self.metrics.setHtml(metrics_html(res))
-        self.view.build_figure()
-        self.toolbar.update()          # forget the zoom history of the last recording
-        self.toolbar.push_current()    # Home = the whole recording
-        self.canvas.draw()
-        self.stack.setCurrentIndex(1)
-        self.canvas.setFocus()
         if self.smoke_out:
             written = res.save(new_folder(self.smoke_out, "smoke"))
             print(f"smoke test: {len(written)} image(s) saved", flush=True)
             QtWidgets.QApplication.exit(0 if written else 1)
             return
-        n = len(res.images)
-        self.statusBar().showMessage(f"{n} image{'s' if n != 1 else ''} found in "
-                                     f"{len(res.tx)} transmission{'s' if len(res.tx) != 1 else ''}")
+        if self.ws is not None:
+            self.ws.disconnect()
+        self.result = res
+        self.ws = Workspace(res, self.fig_time, self.fig_img, self.fig_line,
+                            on_status=self.statusBar().showMessage,
+                            on_image=self.on_image_changed)
+        self.ws.build()
+        self.toolbar.update()          # forget the zoom history of the last recording
+        self.toolbar.push_current()    # Home = the whole recording
+        self.fill_list()
+        self.all_measures.setHtml(metrics_html(res))
+        self.act_mask.setChecked(False)
+        self.stack.setCurrentIndex(1)
+        self.show_page(0)
+        self.on_image_changed(self.ws.gi)
+        for c in (self.cv_time, self.cv_img, self.cv_line):
+            c.draw_idle()
+        self.cv_img.setFocus()
+        n, t = len(res.images), len(res.tx)
+        self.statusBar().showMessage(
+            f"{n} image{'s' if n != 1 else ''} found in {t} transmission{'s' if t != 1 else ''}"
+            " - click the plots, or use the arrow keys")
 
-    def show_view_status(self, text):
-        self.statusBar().showMessage(text)
+    def fill_list(self):
+        res = self.result
+        self.img_list.blockSignals(True)
+        self.img_list.clear()
+        for gi, d in enumerate(res.images):
+            st = d["stats"]
+            snr = f"SNR {st['snr']:.0f} dB" if st.get("snr") is not None else ""
+            srcs = ", ".join(f"tx{k + 1}" for k in image_sources(res, gi))
+            item = QtWidgets.QListWidgetItem(
+                QtGui.QIcon(QtGui.QPixmap.fromImage(to_qimage(d["im"]))),
+                f"Image {gi + 1} · {srcs}\n{st['good']}/240 good · {snr}")
+            item.setForeground(QtGui.QBrush(QtGui.QColor(image_colour(gi))))
+            self.img_list.addItem(item)
+        self.img_list.blockSignals(False)
+        if res.images:
+            self.img_list.setCurrentRow(0)
+
+    def on_list_row(self, row):
+        if self.ws is not None and row >= 0:
+            self.ws.select_image(row)
+
+    def on_image_changed(self, gi):
+        if self.result is None or gi < 0:
+            self.measures.clear()
+            return
+        self.measures.setHtml(image_metrics_html(self.result, gi))
+        if self.img_list.currentRow() != gi:
+            self.img_list.blockSignals(True)
+            self.img_list.setCurrentRow(gi)
+            self.img_list.blockSignals(False)
+        if self.pages.currentIndex() == 1:
+            draw_overview(self.result, self.fig_over, gi)
+            self.cv_over.draw_idle()
+
+    def step_image(self, n):
+        if self.ws is not None:
+            self.ws.select_image(self.ws.gi + n)
+
+    def show_page(self, k):
+        if self.result is None:
+            return
+        self.pages.setCurrentIndex(k)
+        (self.act_image if k == 0 else self.act_over).setChecked(True)
+        if k == 1:
+            self.over_axes = draw_overview(self.result, self.fig_over, self.ws.gi)
+            self.cv_over.draw_idle()
+
+    def on_click_overview(self, ev):
+        axes = getattr(self, "over_axes", [])
+        if ev.inaxes in axes:
+            self.ws.select_image(axes.index(ev.inaxes))
+            self.show_page(0)
+
+    def toggle_mask(self):
+        if self.ws is not None and self.result.cleanup:
+            self.ws.toggle_mask(self.act_mask.isChecked())
 
     def on_failed(self, msg):
         if self.smoke_out:

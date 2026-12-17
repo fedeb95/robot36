@@ -239,7 +239,7 @@ def segments(fs, cand, T, n_samples):
         end = n_samples - LINE * fs if k == len(out) - 1 else (b + out[k + 1][1]) / 2
         m0 = int(np.ceil((start - t0) / T))
         m1 = int(np.floor((end - t0) / T))
-        res.append(dict(t0=t0, m0=m0, m1=m1, n_sync=cnt))
+        res.append(dict(t0=t0, m0=m0, m1=m1, n_sync=cnt, first=a, last=b))
     return res, T
 
 
@@ -883,16 +883,19 @@ def find_transmissions(fs, x):
         segs_, T = segments(fs, cand, T, len(f))
         for g in segs_:
             if g["n_sync"] >= 15:
-                spans.append([c0 + g["t0"] + g["m0"] * T, c0 + g["t0"] + g["m1"] * T])
+                spans.append([c0 + g["t0"] + g["m0"] * T, c0 + g["t0"] + g["m1"] * T, c0])
     spans.sort()
     merged = []
-    for a, b in spans:   # merge nearby stretches (same transmission)
-        if merged and a < merged[-1][1] + 10 * fs:
+    for a, b, c0 in spans:   # merge nearby stretches (same transmission)...
+        # ...but not two stretches of the same chunk: there the sync pulses
+        # changed phase, so a new transmission started
+        if merged and a < merged[-1][1] + 10 * fs and c0 not in merged[-1][2]:
             merged[-1][1] = max(merged[-1][1], b)
+            merged[-1][2].add(c0)
         else:
-            merged.append([a, b])
+            merged.append([a, b, {c0}])
     # margin: 3 s before (header), 1 s after
-    return [(max(0, int(a - 3 * fs)), min(len(x), int(b + 1 * fs))) for a, b in merged]
+    return [(max(0, int(a - 3 * fs)), min(len(x), int(b + 1 * fs))) for a, b, _ in merged]
 
 
 def quiet_profile(fs, x, tx):

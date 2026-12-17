@@ -131,6 +131,15 @@ GUI's two-way linking rests on this.
   `QSettings` in the standard place of each operating system.
 - The command line stays complete and scriptable: every result the GUI
   produces can be produced from the command line.
+- Layout: the whole recording (spectrogram and line strip) across the top;
+  below it, one image at a time: the list of images on the left (thumbnails
+  with good lines and SNR), the image in the middle, its measures and the
+  detail of the selected line on the right. The image being worked on is
+  chosen from the list, with PgUp/PgDn, or by clicking a line of the
+  recording that belongs to another image. An overview page shows all the
+  images in a grid with the full table of measures; clicking an image there
+  opens it. This scales to any number of images, and the tools of later
+  milestones (geometry, post-processing) act on the current image.
 
 ## 5. Features
 
@@ -214,6 +223,9 @@ does, and saves the images.
       a folder chosen by the user.
 - [x] Cleanups selectable before decoding, as on the command line.
 - [x] Command line unchanged (`spoletta decode | combine | analyze | bench | gui`).
+- [x] One image at a time with its measures; overview of all the images.
+- [x] Measures: SNR, longest good stretch, tone offset; per image and per
+      transmission.
 - [ ] Tests and CI on the three operating systems.
 - [ ] PyPI publishing; installers for Windows, macOS, Linux on GitHub Releases.
 - [ ] README: installation per operating system, first launch of unsigned

@@ -60,31 +60,41 @@ WAV, FLAC, OGG and MP3 are read directly; other formats need `ffmpeg`.
 ## The application
 
 Open a recording of a pass (*File → Open*, or drag it onto the window).
-Spoletta finds the Robot36 transmissions, decodes them in the background and
-shows:
+Spoletta finds the Robot36 transmissions and decodes them in the background.
 
-- the spectrogram of the whole recording, with the transmissions found;
-- a strip with one mark per decoded line, coloured by the noise measured on
-  its sync pulse: green = good, red = lost, grey = not placed in any image;
-- the demodulated frequency of the selected line against the Robot36
-  reference tones (sync, luminance, separator, colour);
-- the decoded images, the measures and the report.
+Across the top is the **whole recording**: the spectrogram, a coloured bar
+over each transmission (the colour of the image it became) and a strip with
+one mark per decoded line, coloured by the noise measured on its sync pulse:
+green = good, red = lost, grey = not placed in any image.
 
-The **Measures** panel gives, for each image, the lines received, how many
-are good and the signal-to-noise ratio; for each transmission, the header,
-the good lines and the longest stretch of them (how long the signal held),
-the noise and SNR, the sharpness of edges, the shift of the tones from their
-frequency and the sound card clock error. With cleanups, also the share of
-reconstructed, replaced and smoothed pixels, and the values without cleanup.
-All of them are measured on the parts of each line whose value is known in
-advance, so no reference image is needed.
+Below, you work on **one image at a time**:
+
+- on the left, the list of the images found, with their good lines and SNR:
+  click one to work on it (or PgUp/PgDn);
+- in the middle, the image;
+- on the right, its **measures** and the demodulated frequency of the
+  selected line against the Robot36 reference tones.
+
+The measures of an image are the lines received, how many are good, the
+signal-to-noise ratio and whether its vertical position comes from the header;
+for each transmission it comes from, the header, the good lines and the
+longest stretch of them (how long the signal held), the noise and SNR, the
+sharpness of edges, the shift of the tones from their frequency and the sound
+card clock error. With cleanups, also the share of reconstructed, replaced
+and smoothed pixels, and the values without cleanup. All of them are measured
+on the parts of each line whose value is known in advance, so no reference
+image is needed.
+
+*View → Overview of all images* (Ctrl+2) shows all the images side by side
+with the full table of measures; click an image to open it.
 
 Click the spectrogram or the strip to see which image line that moment
-became; click an image to see where its line is in the audio (all the
-receptions of that line are highlighted). Keys: left/right = previous/next
-line in the audio, up/down = line above/below in the image, Shift = 10 lines,
-Home = whole recording, M = mask of modified pixels (with cleanups). The
-toolbar zooms and pans.
+became (the image switches by itself); click the image to see where its line
+is in the audio (all the receptions of that line are highlighted). The mouse
+wheel zooms the spectrogram and the image; double-click the image to see it
+whole. Keys: left/right = previous/next line in the audio, up/down = line
+above/below in the image, Shift = 10 lines, PgUp/PgDn = previous/next image,
+Home = whole view, M = mask of modified pixels (with cleanups).
 
 *File → Save images* writes the images, their masks (with cleanups) and the
 report into a new folder inside the folder you choose. Cleanups are chosen in
