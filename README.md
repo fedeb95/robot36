@@ -45,14 +45,14 @@ The installers are not signed yet, so the system warns the first time:
 
 ### With Python (command line, and the application)
 
-Needs Python 3.9 or later.
+Needs Python 3.10 or later.
 
 ```
 pipx install spoletta            # command line only
 pipx install "spoletta[gui]"     # command line and application (spoletta-gui)
 ```
 
-Until the first release is on PyPI, install from GitHub:
+To try the development version from GitHub:
 `pipx install "spoletta[gui] @ git+https://github.com/fedeb95/spoletta"`.
 
 WAV, FLAC, OGG and MP3 are read directly; other formats need `ffmpeg`.
@@ -199,8 +199,8 @@ python -m pytest
 ```
 
 The tests use synthetic signals only. The design and the roadmap are in
-[docs/design.md](docs/design.md).
+[docs/design.md](https://github.com/fedeb95/spoletta/blob/main/docs/design.md).
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](https://github.com/fedeb95/spoletta/blob/main/LICENSE).

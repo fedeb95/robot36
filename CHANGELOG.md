@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-17)
 
 - Renamed from robot36 to **Spoletta**.
 - Desktop application (`spoletta-gui`, installers for Windows, macOS and

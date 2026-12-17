@@ -226,7 +226,7 @@ does, and saves the images.
 - [x] One image at a time with its measures; overview of all the images.
 - [x] Measures: SNR, longest good stretch, tone offset; per image and per
       transmission.
-- [ ] Tests and CI on the three operating systems.
+- [x] Tests and CI on the three operating systems.
 - [ ] PyPI publishing; installers for Windows, macOS, Linux on GitHub Releases.
 - [ ] README: installation per operating system, first launch of unsigned
       installers, screenshots.
