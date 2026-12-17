@@ -1,35 +1,20 @@
-#!/usr/bin/env python3
-"""spoletta - SSTV Robot36 decoder that copes with noise, damaged or missing
-headers and cut recordings, and combines several receptions of one image.
+"""Spoletta core: Robot36 decoding of weak recordings.
 
 By default it only decodes: every pixel comes from the received signal, and
-nothing is repaired, interpolated or smoothed. Cleanups are opt-in with
---cleanup, and their effect is measured and reported.
-
-Usage:
-  spoletta analyze FULL_PASS.wav -o new_folder/ [--cleanup]
-  spoletta combine REC1.wav REC2.wav ... -o new_folder/ [--cleanup] [--noise F:START-END]
-  spoletta decode REC.wav -o image.png [--cleanup] [--noise F:START-END]
-  spoletta bench --noise PASS.wav:START-END [--image test.png] [-o new_folder/]
-  spoletta gui FULL_PASS.wav [--cleanup]     (needs matplotlib)
-
-Input files are only read. Nothing is ever overwritten: output files and
-folders must not exist yet.
-Needs numpy, scipy, Pillow; ffmpeg for formats other than WAV.
+nothing is repaired, interpolated or smoothed. Cleanups are opt-in and their
+effect is measured and reported.
 """
 
-__version__ = "0.3.0.dev0"
-
-import argparse
 import os
 import subprocess
 import sys
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image
 from scipy.io import wavfile
 from scipy.ndimage import gaussian_filter, median_filter
 from scipy.signal import butter, hilbert, istft, sosfiltfilt, stft
+
 
 # --- Robot36 -----------------------------------------------------------------
 SYNC, PORCH, YSCAN, SEP, SEPP, CSCAN = 0.009, 0.003, 0.088, 0.0045, 0.0015, 0.044
@@ -43,33 +28,62 @@ MIN_CORR = 0.50   # minimum similarity to call it "same image/position"
 MIN_LINES = 40    # good lines in common needed to compare
 MIN_GAP = 0.10    # how far the peak must exceed the typical similarity
 MIN_SHARP = 0.05  # how far the peak exceeds offsets 4-10 lines away (narrow peak)
+MAX_LINES_BEFORE_HEADER = 10  # good lines allowed before a header (noise lining up)
 MIN_SEG_SYNCS = 12  # phase-consistent sync pulses needed for a segment (1.8 s)
 # Different images of one series share title and overlay graphics: they give a
 # medium similarity with a broad peak. The same image gives a narrow peak.
 
 CLEANUPS = ("clicks", "noise", "image")
-REPORT = []
+REPORT = []        # every log line of the current run: saved as report.txt
+LOG_HOOKS = []     # extra receivers of log lines (e.g. the application window)
 
 
 def log(*a):
     msg = " ".join(str(v) for v in a)
     REPORT.append(msg)
-    print(msg, file=sys.stderr)
+    if sys.stderr is not None:     # None in windowed builds without a console
+        print(msg, file=sys.stderr)
+    for h in LOG_HOOKS:
+        h(msg)
+
+
+def reset_report():
+    REPORT.clear()
+
+
+class Cancelled(Exception):
+    """Raised by a progress callback to stop a running analysis."""
 
 
 # --- audio and demodulation --------------------------------------------------
 def read_audio(path):
+    """Mono float32 samples normalised to 1, and the sample rate.
+    WAV through scipy, other formats through soundfile (FLAC, OGG, MP3...),
+    ffmpeg as a last resort."""
+    x = fs = None
     if path.lower().endswith(".wav"):
-        fs, x = wavfile.read(path)
-        x = x.astype(np.float32)
-        if x.ndim > 1:
-            x = x.mean(axis=1)
-    else:
+        try:
+            fs, x = wavfile.read(path)
+        except Exception:
+            x = None
+    if x is None:
+        try:
+            import soundfile
+            x, fs = soundfile.read(path, dtype="float32", always_2d=False)
+        except Exception:
+            x = None
+    if x is None:
         fs = 44100
-        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-f", "s16le",
-                              "-ac", "1", "-ar", str(fs), "-"],
-                             check=True, capture_output=True).stdout
-        x = np.frombuffer(raw, np.int16).astype(np.float32)
+        try:
+            raw = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-f", "s16le",
+                                  "-ac", "1", "-ar", str(fs), "-"],
+                                 check=True, capture_output=True).stdout
+        except (OSError, subprocess.CalledProcessError):
+            raise RuntimeError(f"cannot read {path}: unsupported audio format")
+        x = np.frombuffer(raw, np.int16)
+    x = x.astype(np.float32)
+    if x.ndim > 1:
+        x = x.mean(axis=1)
     x /= (np.max(np.abs(x)) or 1)
     return fs, x
 
@@ -240,7 +254,15 @@ def header(fs, f):
     for k, v in enumerate(lead):
         run = run + 1 if v else 0
         if run >= 25:
-            last = max(q for q in range(k, min(nb, k + 80)) if lead[q])
+            # end of the leader: follow the 1900 Hz tone through the short
+            # 1200 Hz break (and any longer leader), until the VIS bits start
+            last, gap, q = k, 0, k
+            while q + 1 < nb and q - k < 300 and gap <= 3:
+                q += 1
+                if lead[q]:
+                    last, gap = q, 0
+                else:
+                    gap += 1
             vis0 = (last + 1) * win          # start of the start bit (1200 Hz)
             bit = round(0.03 * fs)
             bits = []
@@ -361,6 +383,16 @@ class Recording:
 
     def _place_header(self):
         T_ = self.T
+        self.hdr_ignored = None
+        if self.hdr is not None:
+            # a header starts the image: if good image lines come before it,
+            # it is a tone that only looks like a header (e.g. after the image)
+            for s in self.segs:
+                if s["t"][0] - T_ <= self.hdr <= s["t"][-1] + T_:
+                    k = int(np.argmin(np.abs(s["t"] - self.hdr)))
+                    if (s["noise"][:k] < GATE_HZ).sum() > MAX_LINES_BEFORE_HEADER:
+                        self.hdr_ignored, self.hdr, self.vis = self.hdr, None, None
+                        break
         if self.hdr is not None:
             for s in self.segs:
                 s["base"] = None
@@ -379,6 +411,9 @@ class Recording:
                ("unreadable" if self.vis is None else
                 f"{self.vis}{' (Robot36)' if self.vis == VIS_ROBOT36 else ' (NOT Robot36!)'}"))
         hdr = f"found at {self.hdr / self.fs:.2f}s" if self.hdr else "missing"
+        if self.hdr_ignored:
+            hdr += (f" (a header-like tone at {self.hdr_ignored / self.fs:.2f}s was ignored: "
+                    "image lines come before it)")
         out = [f"{self.name}: header {hdr}, VIS {vis}, clock error {self.clock_ppm:+.0f} ppm, "
                f"segments {len(self.segs)}"]
         out.append("   quality: " + quality_text(self))
@@ -669,25 +704,6 @@ def noise_needed(cleanup, noise_arg):
                  "(or use 'analyze', which finds it by itself)")
 
 
-def cmd_decode(a):
-    cl = parse_cleanup(a.cleanup)
-    noise_needed(cl, a.noise)
-    check_new(a.output, with_mask=bool(cl))
-    r = load(a.file, cl, parse_noise(a.noise) if a.noise else None)
-    if r.hdr is None and a.start_line is not None:
-        r.segs[0]["base"] = a.start_line
-    r.chain_unplaced()
-    log(r.describe())
-    if r.hdr is None:
-        log("Note: without a header the vertical position is an estimate "
-            "(use --start-line or the 'combine' command).")
-    im, mask, st = build(r.segs, cl)
-    save(im, a.output, a.scale, mask)
-    log(f"Saved {a.output}: {stats_text(st)}")
-    if mask is not None:
-        log(f"Mask of modified pixels: {mask_path(a.output)}")
-
-
 def group(recs):
     """Group the segments of the recordings by image and place them vertically.
     Returns a list of groups (lists of segments); each placed segment gets
@@ -784,32 +800,34 @@ def combine(recs, outdir, cleanup, ext, scale):
     for r in recs:
         log(r.describe())
     groups = group(recs)
+    save_results(recs, groups, outdir, cleanup, ext, scale)
+
+
+def save_results(recs, groups, outdir, cleanup, ext="png", scale=1):
+    """Save the images (and masks, with cleanups) and report.txt into outdir,
+    which must not exist yet. Returns the paths of the images written."""
     os.makedirs(outdir)
+    written = []
     multi = any(len({id(s["rec"]) for s in g}) > 1 for g in groups)
     for r in recs if multi else []:
         placed = [s for s in r.segs if s["base"] is not None]
         if placed:
             im, mask, _ = build(placed, cleanup)
-            save(im, os.path.join(outdir, f"{r.name}_decoded.{ext}"), scale, mask)
+            path = os.path.join(outdir, f"{r.name}_decoded.{ext}")
+            save(im, path, scale, mask)
+            written.append(path)
     for gi, g in enumerate(groups):
         stem, names = group_name(gi, g)
         fn = f"{stem}.{ext}"
         im, mask, st = build(g, cleanup)
         save(im, os.path.join(outdir, fn), scale, mask)
+        written.append(os.path.join(outdir, fn))
         log(f"Image {gi + 1}: from {', '.join(names)} -> {fn}: {stats_text(st)}")
     log(f"Results in {outdir}" + (" (each image has a _mask.png of modified pixels)"
                                   if cleanup else ""))
-    with open(os.path.join(outdir, "report.txt"), "w") as fh:
+    with open(os.path.join(outdir, "report.txt"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(REPORT) + "\n")
-
-
-def cmd_combine(a):
-    cl = parse_cleanup(a.cleanup)
-    noise_needed(cl, a.noise)
-    check_new(a.output)
-    noise = parse_noise(a.noise) if a.noise else None
-    log(f"spoletta {__version__}, cleanups: {', '.join(sorted(cl)) or 'none'}")
-    combine([load(p, cl, noise) for p in a.file], a.output, cl, a.format, a.scale)
+    return written
 
 
 def find_transmissions(fs, x):
@@ -856,13 +874,17 @@ def quiet_profile(fs, x, tx):
     return sum(P * n for P, n in Ps) / sum(n for _, n in Ps), used, total
 
 
-def analyze_pass(path, cl, noise_spec=None):
+def analyze_pass(path, cl, noise_spec=None, progress=None):
     """Read a long recording, find its transmissions and decode each one.
-    Returns (fs, x, transmissions, recordings)."""
+    Returns (fs, x, transmissions, recordings). progress(text, fraction) is
+    called between stages; it may raise Cancelled to stop."""
+    step = progress or (lambda text, frac: None)
+    step("Reading the audio", 0.0)
     fs, x = read_audio(path)
+    step("Looking for transmissions", 0.05)
     tx = find_transmissions(fs, x)
     if not tx:
-        sys.exit("no Robot36 transmission found")
+        raise RuntimeError("no Robot36 transmission found")
     log("Transmissions found: " + ", ".join(f"{p / fs:.0f}-{q / fs:.0f}s" for p, q in tx))
     Pn = None
     if "noise" in cl:
@@ -876,193 +898,10 @@ def analyze_pass(path, cl, noise_spec=None):
                 log(f"Noise profile from {used / fs:.0f}s without transmissions "
                     f"({total / fs:.0f}s available)")
     base = os.path.splitext(os.path.basename(path))[0]
-    recs = [Recording(f"{base}_tx{k + 1}_{p / fs:.0f}s", fs, x[p:q], cl, Pn, offset=p)
-            for k, (p, q) in enumerate(tx)]
+    recs = []
+    for k, (p, q) in enumerate(tx):
+        step(f"Decoding transmission {k + 1} of {len(tx)}", 0.25 + 0.7 * k / len(tx))
+        recs.append(Recording(f"{base}_tx{k + 1}_{p / fs:.0f}s", fs, x[p:q], cl, Pn,
+                              offset=p))
+    step("Done", 1.0)
     return fs, x, tx, recs
-
-
-def cmd_analyze(a):
-    cl = parse_cleanup(a.cleanup)
-    check_new(a.output)
-    log(f"spoletta {__version__}, cleanups: {', '.join(sorted(cl)) or 'none'}")
-    _, _, _, recs = analyze_pass(a.file, cl, a.noise)
-    combine(recs, a.output, cl, a.format, a.scale)
-
-
-def cmd_gui(a):
-    cl = parse_cleanup(a.cleanup)
-    here = os.path.dirname(os.path.abspath(__file__))
-    if here not in sys.path:          # also when run as 'python3 spoletta.py'
-        sys.path.append(here)
-    try:
-        import matplotlib  # noqa: F401
-    except ImportError:
-        sys.exit("the GUI needs matplotlib: install spoletta with the 'gui' extra, e.g.\n"
-                 "  pipx install 'spoletta[gui] @ git+https://github.com/fedeb95/spoletta'")
-    import spoletta_gui
-    spoletta_gui.run(sys.modules[__name__], a.file, cl, a.noise)
-
-
-# --- bench: known image + real noise ----------------------------------------
-def test_pattern():
-    """Built-in reference image: grey steps, colour bars, fine lines, ramp, text."""
-    im = Image.new("RGB", (W, H), (0, 0, 0))
-    d = ImageDraw.Draw(im)
-    for i in range(8):                                   # grey steps
-        v = round(i * 255 / 7)
-        d.rectangle([i * 40, 0, i * 40 + 39, 59], fill=(v, v, v))
-    bars = [(255, 255, 255), (255, 255, 0), (0, 255, 255), (0, 255, 0),
-            (255, 0, 255), (255, 0, 0), (0, 0, 255), (0, 0, 0)]
-    for i, c in enumerate(bars):                         # colour bars
-        d.rectangle([i * 40, 60, i * 40 + 39, 119], fill=c)
-    for i, wdt in enumerate((2, 3, 4, 6, 8, 12)):        # vertical lines, finer to coarser
-        x0 = i * 53
-        for x in range(x0, x0 + 50, 2 * wdt):
-            d.rectangle([x, 120, x + wdt - 1, 169], fill=(255, 255, 255))
-    for x in range(W):                                   # horizontal ramp
-        v = round(x * 255 / (W - 1))
-        d.line([x, 170, x, 199], fill=(v, v, v))
-    d.text((8, 208), "ROBOT36 BENCH 0123456789", fill=(255, 255, 255))
-    d.text((8, 224), "THE QUICK BROWN FOX", fill=(255, 255, 0))
-    return im
-
-
-def encode(im, fs):
-    """Robot36 audio (with header) for a 320x240 RGB image, and its YCbCr planes."""
-    ycc = np.asarray(im.convert("RGB").resize((W, H)).convert("YCbCr"), dtype=float)
-    seq = [(1900, 0.3), (1200, 0.01), (1900, 0.3), (1200, 0.03)]
-    for i in range(7):
-        seq.append((1100 if (VIS_ROBOT36 >> i) & 1 else 1300, 0.03))
-    seq.append((1100 if bin(VIS_ROBOT36).count("1") % 2 else 1300, 0.03))   # even parity
-    seq.append((1200, 0.03))
-    freq = []
-
-    def tone(hz, dur):
-        freq.append(np.full(int(round(dur * fs)), float(hz)))
-
-    def pixels(vals, dur):
-        n = int(round(dur * fs))
-        idx = np.minimum(np.arange(n) * len(vals) // n, len(vals) - 1)
-        freq.append(1500 + vals[idx] * HZ_PER_LEVEL)
-
-    tone(1900, 0.5)
-    for hz, dur in seq:
-        tone(hz, dur)
-    for y in range(H):
-        tone(1200, SYNC); tone(1500, PORCH)
-        pixels(ycc[y, :, 0], YSCAN)
-        even = y % 2 == 0
-        tone(1500 if even else 2300, SEP); tone(1900, SEPP)
-        pixels(ycc[y, :, 2] if even else ycc[y, :, 1], CSCAN)   # R-Y even, B-Y odd
-    tone(1900, 0.5)
-    f = np.concatenate(freq)
-    return (0.5 * np.sin(2 * np.pi * np.cumsum(f) / fs)).astype(np.float32), ycc
-
-
-# rows of the built-in pattern: flat areas (steps, bars, ramp) and details (lines, text)
-FLAT_ROWS = np.r_[4:56, 64:116, 174:196]
-DETAIL_ROWS = np.r_[120:170, 204:240]
-
-
-def psnr(a, b):
-    e = np.mean((a.astype(float) - b.astype(float)) ** 2)
-    return 99.0 if e == 0 else 10 * np.log10(255 ** 2 / e)
-
-
-def cmd_bench(a):
-    if a.output:
-        check_new(a.output)
-    fs, Pn, nx = parse_noise(a.noise)
-    if len(nx) < fs:
-        sys.exit("the noise stretch must be at least 1 s long")
-    ref = Image.open(a.image).convert("RGB").resize((W, H)) if a.image else test_pattern()
-    clean, ycc = encode(ref, fs)
-    noise = np.resize(nx, len(clean))
-    noise = noise / np.std(noise) * np.std(clean)
-    modes = [("none", frozenset()), ("clicks", frozenset({"clicks"})),
-             ("noise", frozenset({"noise"})), ("image", frozenset({"image"})),
-             ("all", frozenset(CLEANUPS))]
-    if a.output:
-        os.makedirs(a.output)
-        ref.save(os.path.join(a.output, "reference.png"))
-    log(f"spoletta {__version__} bench: known image + real noise from {a.noise}")
-    log("PSNR = closeness of the decoded image to the known one, in dB (higher is better):")
-    log("  all = whole image (RGB); flat = steps, bars and ramp (mostly noise);")
-    log("  detail = fine lines and text (mostly sharpness). Luminance only for flat/detail.")
-    log("noise/edge = what the quality report measures on the sync pulses.")
-    builtin = not a.image
-    log(f"{'level':>5} {'cleanup':>7} {'all':>5} "
-        + (f"{'flat':>5} {'detail':>6} " if builtin else "")
-        + f"{'noise':>6} {'edge px':>7} {'lines':>5}")
-    for lvl in a.levels:
-        x = clean + lvl * noise
-        x = (x / np.max(np.abs(x))).astype(np.float32)
-        for name, cl in modes:
-            try:
-                r = Recording(f"bench_{lvl}_{name}", fs, x, cl, Pn)
-            except RuntimeError:
-                log(f"{lvl:5.2f} {name:>7}  not decodable")
-                continue
-            r.chain_unplaced()
-            im, mask, st = build(r.segs, cl)
-            Y = np.asarray(im.convert("YCbCr"), dtype=float)[:, :, 0]
-            m = r.metrics or {"noise": float("nan"), "edge": float("nan")}
-            log(f"{lvl:5.2f} {name:>7} {psnr(np.asarray(im), np.asarray(ref)):5.1f} "
-                + (f"{psnr(Y[FLAT_ROWS], ycc[FLAT_ROWS, :, 0]):5.1f} "
-                   f"{psnr(Y[DETAIL_ROWS], ycc[DETAIL_ROWS, :, 0]):6.1f} " if builtin else "")
-                + f"{m['noise']:6.1f} {m['edge']:7.1f} {st['lines']:5d}")
-            if a.output:
-                save(im, os.path.join(a.output, f"level{lvl}_{name}.png"), 1, mask)
-    if a.output:
-        with open(os.path.join(a.output, "report.txt"), "w") as fh:
-            fh.write("\n".join(REPORT) + "\n")
-        log(f"Results in {a.output}")
-
-
-def main():
-    ap = argparse.ArgumentParser(prog="spoletta", description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    sub = ap.add_subparsers(dest="cmd", required=True)
-    d = sub.add_parser("decode", help="decode one recording")
-    d.add_argument("file")
-    d.add_argument("-o", "--output", required=True, help="image file (.png or .jpg)")
-    d.add_argument("--start-line", type=int,
-                   help="image line the recording starts at, when the header is missing")
-    c = sub.add_parser("combine", help="align and combine several recordings")
-    c.add_argument("file", nargs="+")
-    z = sub.add_parser("analyze", help="long file: find transmissions, decode, "
-                                       "combine receptions of the same image")
-    z.add_argument("file")
-    for p in (c, z):
-        p.add_argument("-o", "--output", required=True, help="new folder for the results")
-        p.add_argument("--format", default="png", choices=["png", "jpg"])
-    for p in (d, c, z):
-        p.add_argument("--cleanup", nargs="?", const="all", metavar="LIST",
-                       help="opt-in cleanups, comma separated: clicks (repair FM clicks), "
-                            "noise (subtract a noise profile), image (smooth and replace "
-                            "impulsive pixels). Alone: all of them. Off by default")
-        p.add_argument("--noise", metavar="FILE:START-END",
-                       help="noise-only stretch (seconds) for the noise cleanup, e.g. "
-                            "pass.wav:50-110 ('analyze' finds one by itself)")
-        p.add_argument("--scale", type=int, default=1, help="pixel upscaling (e.g. 3)")
-    g = sub.add_parser("gui", help="window with the spectrogram of a recording and the "
-                                   "decoded images aligned to the audio (needs matplotlib)")
-    g.add_argument("file")
-    g.add_argument("--cleanup", nargs="?", const="all", metavar="LIST",
-                   help="same as for 'analyze'")
-    g.add_argument("--noise", metavar="FILE:START-END", help="same as for 'analyze'")
-    b = sub.add_parser("bench", help="measure the decoder on a known image with real noise")
-    b.add_argument("--noise", required=True, metavar="FILE:START-END",
-                   help="noise-only stretch of a real recording")
-    b.add_argument("--image", help="reference image (default: built-in test pattern)")
-    b.add_argument("--levels", type=float, nargs="+", default=[0.0, 0.5, 1.0, 2.0, 3.0],
-                   help="noise levels, relative to the signal RMS")
-    b.add_argument("-o", "--output", help="new folder to save the decoded images")
-    a = ap.parse_args()
-    {"decode": cmd_decode, "combine": cmd_combine, "analyze": cmd_analyze,
-     "gui": cmd_gui, "bench": cmd_bench}[a.cmd](a)
-
-
-if __name__ == "__main__":
-    main()

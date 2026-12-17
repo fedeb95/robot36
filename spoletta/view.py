@@ -1,31 +1,25 @@
-"""spoletta gui - a recorded pass with the decoded images aligned to the audio.
-
-Top: spectrogram of the whole recording, with the transmissions found.
-Under it: one mark per decoded line, coloured by the noise measured on its
-sync pulse (green = good, red = lost).
-Middle: the demodulated frequency of the selected line, against the
-Robot36 reference tones.
-Bottom: the decoded images.
+"""The pass view: spectrogram of a recording, line-quality strip, detail of
+the selected line and the decoded images, drawn on a matplotlib Figure.
 
 Click on the spectrogram or the line strip to see which image line that
 moment became; click on an image to see where its line is in the audio.
 Keys: left/right = previous/next line in the audio, up/down = line above/below
 in the image (with Shift: 10 lines), Home = whole recording,
-m = show/hide the mask of modified pixels (with --cleanup).
+m = show/hide the mask of modified pixels (with cleanups).
 Moving with the keys zooms the spectrogram to a few seconds around the line.
-The matplotlib toolbar zooms and pans; clicks select only when no tool is on.
 
 Nothing here changes the decoding: it shows what 'analyze' does.
 """
 
 import os
-import sys
 
-import matplotlib.pyplot as plt
+import matplotlib
 import numpy as np
 from matplotlib.colors import Normalize
 from matplotlib.ticker import FuncFormatter
 from scipy.signal import resample_poly, spectrogram
+
+from . import core
 
 SPEC_MAX_HZ = 3000
 NOISE_SCALE = (0, 300)   # sync-pulse noise (Hz) mapped onto the colour scale
@@ -37,26 +31,35 @@ def mmss(t, _pos=None):
     return f"{int(t // 60)}:{t % 60:04.1f}" if t % 1 else f"{int(t // 60)}:{int(t % 60):02d}"
 
 
-class PassView:
-    def __init__(self, r36, path, cleanup, noise_spec):
-        self.r36 = r36
-        self.cleanup = cleanup
-        r36.log(f"spoletta {r36.__version__} gui, cleanups: "
-                f"{', '.join(sorted(cleanup)) or 'none'}")
-        print("Decoding the whole recording: this can take a minute or two...",
-              file=sys.stderr, flush=True)
-        fs, x, tx, recs = r36.analyze_pass(path, cleanup, noise_spec)
+def spectrum(fs, x):
+    d = max(1, fs // 11025)
+    xd = resample_poly(x, 1, d) if d > 1 else x
+    f, t, S = spectrogram(xd, fs / d, nperseg=512, noverlap=256)
+    keep = f <= SPEC_MAX_HZ
+    return f[keep], t, (10 * np.log10(S[keep] + 1e-12)).astype(np.float32)
+
+
+class PassResult:
+    """Everything decoded from one recording: what the view shows and what
+    'save' writes."""
+
+    def __init__(self, path, cleanup, noise_spec=None, progress=None):
+        self.path, self.cleanup = path, frozenset(cleanup)
+        self.title = os.path.basename(path)
+        fs, x, tx, recs = core.analyze_pass(path, self.cleanup, noise_spec, progress)
         for r in recs:
-            r36.log(r.describe())
-        self.groups = r36.group(recs)
+            core.log(r.describe())
+        self.groups = core.group(recs)
         self.fs, self.x, self.tx, self.recs = fs, x, tx, recs
+        self.report = list(core.REPORT)     # what report.txt starts with when saved
         self.images = []
         for gi, g in enumerate(self.groups):
-            im, mask, st = r36.build(g, cleanup)
-            stem, names = r36.group_name(gi, g)
+            im, mask, st = core.build(g, self.cleanup)
+            stem, names = core.group_name(gi, g)
             self.images.append(dict(im=np.asarray(im), mask=None if mask is None
                                     else np.asarray(mask), stats=st, stem=stem))
-            r36.log(f"Image {gi + 1}: {stem}: {r36.stats_text(st)}")
+            core.log(f"Image {gi + 1}: {stem}: {core.stats_text(st)}")
+        self.spec = spectrum(fs, x)
         # every decoded line: time in the file, image and row it became
         gi_of = {id(s): gi for gi, g in enumerate(self.groups) for s in g}
         L = []
@@ -65,42 +68,47 @@ class PassView:
                 g0 = gi_of.get(id(s), -1)
                 for k, t in enumerate(s["t"]):
                     gi, y = g0, (s["base"] + k if g0 >= 0 else -1)
-                    if not 0 <= y < r36.H:
+                    if not 0 <= y < core.H:
                         gi, y = -1, -1      # not placed, or outside the image
                     L.append(((r.offset + t) / fs, gi, y, s["noise"][k], ri, int(t)))
         L.sort()
         self.lt = np.array([e[0] for e in L])
-        self.lg = np.array([e[1] for e in L])
-        self.ly = np.array([e[2] for e in L])
+        self.lg = np.array([e[1] for e in L], dtype=int)
+        self.ly = np.array([e[2] for e in L], dtype=int)
         self.ln = np.array([e[3] for e in L])
-        self.lr = np.array([e[4] for e in L])
-        self.ls = np.array([e[5] for e in L])
+        self.lr = np.array([e[4] for e in L], dtype=int)
+        self.ls = np.array([e[5] for e in L], dtype=int)
+
+    def save(self, outdir, ext="png", scale=1):
+        """Write the images, masks and report into outdir (must not exist)."""
+        return core.save_results(self.recs, self.groups, outdir, self.cleanup, ext, scale)
+
+
+class PassView:
+    def __init__(self, result, fig):
+        self.res = result
+        self.fig = fig
+        self.r36 = core
+        self.cleanup = result.cleanup
+        for name in ("fs", "x", "tx", "recs", "groups", "images", "title",
+                     "lt", "lg", "ly", "ln", "lr", "ls"):
+            setattr(self, name, getattr(result, name))
         self.sel = None
         self.show_mask = False
-        self.title = os.path.basename(path)
 
     # --- drawing -------------------------------------------------------------
-    def spectrum(self):
-        fs, x = self.fs, self.x
-        d = max(1, fs // 11025)
-        xd = resample_poly(x, 1, d) if d > 1 else x
-        f, t, S = spectrogram(xd, fs / d, nperseg=512, noverlap=256)
-        keep = f <= SPEC_MAX_HZ
-        return f[keep], t, 10 * np.log10(S[keep] + 1e-12)
-
     def build_figure(self):
         n = max(1, len(self.images))
-        fig = plt.figure(figsize=(max(12, 4.2 * n), 10))
-        fig.canvas.manager.set_window_title(f"spoletta - {self.title}")
+        fig = self.fig
+        fig.clear()
         gs = fig.add_gridspec(4, n, height_ratios=[3, 0.35, 1.6, 4.2], hspace=0.45)
         self.ax_spec = fig.add_subplot(gs[0, :])
         self.ax_q = fig.add_subplot(gs[1, :], sharex=self.ax_spec)
         self.ax_line = fig.add_subplot(gs[2, :])
         self.ax_img = [fig.add_subplot(gs[3, i]) for i in range(n)]
-        self.fig = fig
         dur = len(self.x) / self.fs
 
-        f, t, S = self.spectrum()
+        f, t, S = self.res.spec
         lo, hi = np.percentile(S, [5, 99.7])
         self.ax_spec.imshow(S, origin="lower", aspect="auto", cmap="magma", vmin=lo, vmax=hi,
                             extent=[t[0], t[-1], f[0], f[-1]], interpolation="nearest")
@@ -116,7 +124,7 @@ class PassView:
         self.ax_spec.set_xlim(0, dur)
         self.ax_spec.xaxis.set_major_formatter(FuncFormatter(mmss))
 
-        cm = plt.get_cmap(LINE_CMAP)
+        cm = matplotlib.colormaps[LINE_CMAP]
         nrm = Normalize(*NOISE_SCALE)
         placed = self.lg >= 0
         self.ax_q.vlines(self.lt[placed], 0, 1, colors=cm(nrm(self.ln[placed])), lw=0.8)
@@ -151,8 +159,8 @@ class PassView:
         tb = getattr(fig.canvas, "toolbar", None)
         if tb is not None and hasattr(tb, "push_current"):
             tb.push_current()
-        fig.canvas.mpl_connect("button_press_event", self.on_click)
-        fig.canvas.mpl_connect("key_press_event", self.on_key)
+        self.cids = [fig.canvas.mpl_connect("button_press_event", self.on_click),
+                     fig.canvas.mpl_connect("key_press_event", self.on_key)]
         return fig
 
     def draw_line_detail(self):
@@ -229,6 +237,12 @@ class PassView:
         self.draw_line_detail()
         self.fig.canvas.draw_idle()
 
+    def disconnect(self):
+        """Stop receiving events (before another recording is shown)."""
+        for c in getattr(self, "cids", []):
+            self.fig.canvas.mpl_disconnect(c)
+        self.cids = []
+
     # --- events --------------------------------------------------------------
     def nearest_line(self, t):
         if len(self.lt) == 0:
@@ -303,13 +317,3 @@ class PassView:
             for art, d in zip(self.img_art, self.images):
                 art.set_data(d["mask"] if self.show_mask and d["mask"] is not None else d["im"])
             self.fig.canvas.draw_idle()
-
-
-def run(r36, path, cleanup, noise_spec):
-    # left/right move between lines here, not through the view history
-    for k, key in (("keymap.back", "left"), ("keymap.forward", "right")):
-        if key in plt.rcParams[k]:
-            plt.rcParams[k] = [v for v in plt.rcParams[k] if v != key]
-    view = PassView(r36, path, cleanup, noise_spec)
-    view.build_figure()
-    plt.show()

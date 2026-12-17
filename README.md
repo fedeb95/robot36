@@ -5,9 +5,10 @@ back and forth and weaves the cloth line after line, the way an SSTV image is
 built, and the way this program weaves together the lines of several
 receptions of the same image.
 
-A command-line **SSTV Robot36** decoder built for weak satellite recordings:
-noisy signal, damaged or missing header (VIS), several transmissions in one
-file.
+An **SSTV Robot36** decoder built for weak satellite recordings: noisy
+signal, damaged or missing header (VIS), several transmissions in one file.
+It comes as a desktop application for Windows, macOS and Linux, and as a
+command-line tool.
 
 It was written for passes of amateur satellites received with a handheld
 radio and a whip antenna, where the signal fades in and out.
@@ -19,25 +20,68 @@ reports what they do.
 
 ## Install
 
-Needs Python 3.9+ and, for formats other than WAV, `ffmpeg`.
+### Desktop application
+
+Download the installer for your system from the
+[Releases page](https://github.com/fedeb95/spoletta/releases):
+
+| System | File |
+|---|---|
+| Windows | `Spoletta-…-windows-setup.exe` (or the portable `.zip`) |
+| macOS, Apple Silicon (M1 and later) | `Spoletta-…-macos-arm64.dmg` |
+| macOS, Intel | `Spoletta-…-macos-x86_64.dmg` |
+| Linux | `Spoletta-…-linux-x86_64.AppImage` |
+
+The installers are not signed yet, so the system warns the first time:
+
+- **Windows**: in the "Windows protected your PC" window choose
+  *More info* → *Run anyway*.
+- **macOS**: open the `.dmg`, drag Spoletta to Applications, then right click
+  it → *Open* → *Open*. On recent macOS versions, if there is no *Open*
+  button, go to *System Settings* → *Privacy & Security* and choose
+  *Open Anyway*.
+- **Linux**: make the file executable (`chmod +x Spoletta-*.AppImage`) and
+  run it.
+
+### With Python (command line, and the application)
+
+Needs Python 3.9 or later.
 
 ```
-pipx install git+https://github.com/fedeb95/spoletta
+pipx install spoletta            # command line only
+pipx install "spoletta[gui]"     # command line and application (spoletta-gui)
 ```
 
-or, in a virtual environment, `pip install git+https://github.com/fedeb95/spoletta`.
+Until the first release is on PyPI, install from GitHub:
+`pipx install "spoletta[gui] @ git+https://github.com/fedeb95/spoletta"`.
 
-For the optional window (`spoletta gui`), install the `gui` extra, which adds
-matplotlib:
+WAV, FLAC, OGG and MP3 are read directly; other formats need `ffmpeg`.
 
-```
-pipx install "spoletta[gui] @ git+https://github.com/fedeb95/spoletta"
-```
+## The application
 
-Nothing to install? `spoletta.py` is a single file: with `numpy`, `scipy` and
-`Pillow` available you can also run `python3 spoletta.py ...` directly.
+Open a recording of a pass (*File → Open*, or drag it onto the window).
+Spoletta finds the Robot36 transmissions, decodes them in the background and
+shows:
 
-## Usage
+- the spectrogram of the whole recording, with the transmissions found;
+- a strip with one mark per decoded line, coloured by the noise measured on
+  its sync pulse: green = good, red = lost, grey = not placed in any image;
+- the demodulated frequency of the selected line against the Robot36
+  reference tones (sync, luminance, separator, colour);
+- the decoded images, and the report.
+
+Click the spectrogram or the strip to see which image line that moment
+became; click an image to see where its line is in the audio (all the
+receptions of that line are highlighted). Keys: left/right = previous/next
+line in the audio, up/down = line above/below in the image, Shift = 10 lines,
+Home = whole recording, M = mask of modified pixels (with cleanups). The
+toolbar zooms and pans.
+
+*File → Save images* writes the images, their masks (with cleanups) and the
+report into a new folder inside the folder you choose. Cleanups are chosen in
+the *Decoding* menu and apply when the recording is decoded (again).
+
+## Command line
 
 ```
 # A whole recorded pass: finds the transmissions by itself, decodes, and
@@ -53,8 +97,8 @@ spoletta decode rec.wav -o image.png [--cleanup] [--start-line N]
 # Measure the decoder on a known image with real noise from a recording.
 spoletta bench --noise pass.wav:50-110 [--image test.png] [-o bench/]
 
-# Window: spectrogram of the recording with the decoded images aligned to it.
-spoletta gui pass.wav [--cleanup]
+# The application, optionally opening a recording.
+spoletta gui [pass.wav] [--cleanup]
 ```
 
 Options:
@@ -77,23 +121,6 @@ Options:
 
 Input files are only read. Nothing is ever overwritten: output files and
 folders must not exist yet. `analyze` and `combine` also write a `report.txt`.
-
-## The window (`spoletta gui`)
-
-It decodes the recording as `analyze` does (nothing is saved) and shows:
-
-- the spectrogram of the whole recording, with the transmissions found;
-- a strip with one mark per decoded line, coloured by the noise measured on
-  its sync pulse: green = good, red = lost, grey = not placed in any image;
-- the demodulated frequency of the selected line against the Robot36
-  reference tones (sync, luminance, separator, colour);
-- the decoded images.
-
-Click the spectrogram or the strip to see which image line that moment
-became; click an image to see where its line is in the audio (all the
-receptions of that line are highlighted). Keys: left/right = previous/next
-line, Home = whole recording, m = mask of modified pixels (with `--cleanup`).
-The matplotlib toolbar zooms and pans.
 
 ## Measuring the results
 
@@ -144,6 +171,16 @@ reproduce exactly the clicks of a weak FM signal.
 - Robot36 only (the VIS is read and reported if it is another mode).
 - Where the signal was lost there is nothing to recover: those lines stay noise.
 - Without a header the vertical position is an estimate: check it by eye.
+
+## Development
+
+```
+pip install -e ".[gui,dev]"
+python -m pytest
+```
+
+The tests use synthetic signals only. The design and the roadmap are in
+[docs/design.md](docs/design.md).
 
 ## License
 

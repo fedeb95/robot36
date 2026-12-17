@@ -12,3 +12,8 @@ venv/
 *.flac
 *.png
 *.jpg
+
+# keep the application icon
+!spoletta/icon.png
+AppDir/
+out/

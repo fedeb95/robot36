@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "spoletta"
-version = "0.3.0.dev0"
+dynamic = ["version"]
 description = "Spoletta: SSTV Robot36 decoder for weak satellite recordings: damaged headers, combining receptions, measured opt-in cleanups"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Federico Bonfiglio" }]
 requires-python = ">=3.9"
-dependencies = ["numpy", "scipy", "Pillow"]
+dependencies = ["numpy", "scipy", "Pillow", "soundfile"]
 keywords = ["sstv", "robot36", "ham radio", "satellite", "decoder"]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -21,10 +21,27 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-gui = ["matplotlib"]
+gui = ["PySide6-Essentials", "matplotlib"]
+dev = ["pytest", "pyflakes", "build"]
 
 [project.scripts]
-spoletta = "spoletta:main"
+spoletta = "spoletta.cli:main"
+
+[project.gui-scripts]
+spoletta-gui = "spoletta.app:main"
+
+[project.urls]
+Homepage = "https://github.com/fedeb95/spoletta"
+Issues = "https://github.com/fedeb95/spoletta/issues"
 
 [tool.setuptools]
-py-modules = ["spoletta", "spoletta_gui"]
+packages = ["spoletta"]
+
+[tool.setuptools.package-data]
+spoletta = ["icon.png"]
+
+[tool.setuptools.dynamic]
+version = { attr = "spoletta.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
