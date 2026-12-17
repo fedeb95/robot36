@@ -1,0 +1,268 @@
+"""robot36 gui - a recorded pass with the decoded images aligned to the audio.
+
+Top: spectrogram of the whole recording, with the transmissions found.
+Under it: one mark per decoded line, coloured by the noise measured on its
+sync pulse (green = good, red = lost).
+Middle: the demodulated frequency of the selected line, against the
+Robot36 reference tones.
+Bottom: the decoded images.
+
+Click on the spectrogram or the line strip to see which image line that
+moment became; click on an image to see where its line is in the audio.
+Keys: m = show/hide the mask of modified pixels (with --cleanup),
+left/right = previous/next line, Home = whole recording.
+The matplotlib toolbar zooms and pans; clicks select only when no tool is on.
+
+Nothing here changes the decoding: it shows what 'analyze' does.
+"""
+
+import os
+import sys
+
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.colors import Normalize
+from matplotlib.ticker import FuncFormatter
+from scipy.signal import resample_poly, spectrogram
+
+SPEC_MAX_HZ = 3000
+NOISE_SCALE = (0, 300)   # sync-pulse noise (Hz) mapped onto the colour scale
+LINE_CMAP = "RdYlGn_r"
+
+
+def mmss(t, _pos=None):
+    return f"{int(t // 60)}:{t % 60:04.1f}" if t % 1 else f"{int(t // 60)}:{int(t % 60):02d}"
+
+
+class PassView:
+    def __init__(self, r36, path, cleanup, noise_spec):
+        self.r36 = r36
+        self.cleanup = cleanup
+        r36.log(f"robot36 {r36.__version__} gui, cleanups: "
+                f"{', '.join(sorted(cleanup)) or 'none'}")
+        print("Decoding the whole recording: this can take a minute or two...",
+              file=sys.stderr, flush=True)
+        fs, x, tx, recs = r36.analyze_pass(path, cleanup, noise_spec)
+        for r in recs:
+            r36.log(r.describe())
+        self.groups = r36.group(recs)
+        self.fs, self.x, self.tx, self.recs = fs, x, tx, recs
+        self.images = []
+        for gi, g in enumerate(self.groups):
+            im, mask, st = r36.build(g, cleanup)
+            stem, names = r36.group_name(gi, g)
+            self.images.append(dict(im=np.asarray(im), mask=None if mask is None
+                                    else np.asarray(mask), stats=st, stem=stem))
+            r36.log(f"Image {gi + 1}: {stem}: {r36.stats_text(st)}")
+        # every decoded line: time in the file, image and row it became
+        gi_of = {id(s): gi for gi, g in enumerate(self.groups) for s in g}
+        L = []
+        for ri, r in enumerate(recs):
+            for s in r.segs:
+                g0 = gi_of.get(id(s), -1)
+                for k, t in enumerate(s["t"]):
+                    gi, y = g0, (s["base"] + k if g0 >= 0 else -1)
+                    if not 0 <= y < r36.H:
+                        gi, y = -1, -1      # not placed, or outside the image
+                    L.append(((r.offset + t) / fs, gi, y, s["noise"][k], ri, int(t)))
+        L.sort()
+        self.lt = np.array([e[0] for e in L])
+        self.lg = np.array([e[1] for e in L])
+        self.ly = np.array([e[2] for e in L])
+        self.ln = np.array([e[3] for e in L])
+        self.lr = np.array([e[4] for e in L])
+        self.ls = np.array([e[5] for e in L])
+        self.sel = None
+        self.show_mask = False
+        self.title = os.path.basename(path)
+
+    # --- drawing -------------------------------------------------------------
+    def spectrum(self):
+        fs, x = self.fs, self.x
+        d = max(1, fs // 11025)
+        xd = resample_poly(x, 1, d) if d > 1 else x
+        f, t, S = spectrogram(xd, fs / d, nperseg=512, noverlap=256)
+        keep = f <= SPEC_MAX_HZ
+        return f[keep], t, 10 * np.log10(S[keep] + 1e-12)
+
+    def build_figure(self):
+        n = max(1, len(self.images))
+        fig = plt.figure(figsize=(max(12, 4.2 * n), 10))
+        fig.canvas.manager.set_window_title(f"robot36 - {self.title}")
+        gs = fig.add_gridspec(4, n, height_ratios=[3, 0.35, 1.6, 4.2], hspace=0.45)
+        self.ax_spec = fig.add_subplot(gs[0, :])
+        self.ax_q = fig.add_subplot(gs[1, :], sharex=self.ax_spec)
+        self.ax_line = fig.add_subplot(gs[2, :])
+        self.ax_img = [fig.add_subplot(gs[3, i]) for i in range(n)]
+        self.fig = fig
+        dur = len(self.x) / self.fs
+
+        f, t, S = self.spectrum()
+        lo, hi = np.percentile(S, [5, 99.7])
+        self.ax_spec.imshow(S, origin="lower", aspect="auto", cmap="magma", vmin=lo, vmax=hi,
+                            extent=[t[0], t[-1], f[0], f[-1]], interpolation="nearest")
+        for hz in (1200, 1500, 2300):
+            self.ax_spec.axhline(hz, color="w", lw=0.4, alpha=0.35)
+        for k, (p, q) in enumerate(self.tx):
+            self.ax_spec.axvspan(p / self.fs, q / self.fs, color="c", alpha=0.08)
+            self.ax_spec.text(p / self.fs, SPEC_MAX_HZ * 0.97, f" tx{k + 1}", color="c",
+                              va="top", fontsize=9)
+        self.ax_spec.set_ylabel("Hz")
+        self.ax_spec.set_title(f"{self.title}: spectrogram (lines at 1200, 1500 and 2300 Hz)",
+                               fontsize=10)
+        self.ax_spec.set_xlim(0, dur)
+        self.ax_spec.xaxis.set_major_formatter(FuncFormatter(mmss))
+
+        cm = plt.get_cmap(LINE_CMAP)
+        nrm = Normalize(*NOISE_SCALE)
+        placed = self.lg >= 0
+        self.ax_q.vlines(self.lt[placed], 0, 1, colors=cm(nrm(self.ln[placed])), lw=0.8)
+        self.ax_q.vlines(self.lt[~placed], 0, 1, colors="0.6", lw=0.8)
+        self.ax_q.set_yticks([])
+        self.ax_q.set_ylim(0, 1)
+        self.ax_q.set_ylabel("lines", rotation=0, ha="right", va="center", fontsize=9)
+        self.ax_q.tick_params(labelbottom=True)
+        self.ax_q.xaxis.set_major_formatter(FuncFormatter(mmss))
+        self.ax_q.text(1.0, 1.08, "green = good line, red = lost, grey = not in any image",
+                       transform=self.ax_q.transAxes, ha="right", va="bottom", fontsize=8)
+
+        self.img_art = []
+        for i, d in enumerate(self.images):
+            ax = self.ax_img[i]
+            self.img_art.append(ax.imshow(d["im"], interpolation="nearest"))
+            st = d["stats"]
+            ax.set_title(f"image {i + 1}: {st['lines']}/240 lines"
+                         + (f", {100 * st['reconstructed']:.0f}% reconstructed"
+                            if self.cleanup else ""), fontsize=9)
+            ax.set_xticks([])
+            ax.set_ylabel("line")
+        self.marks = []
+        self.status = fig.text(0.01, 0.005, "Click the spectrogram, the line strip or an "
+                               "image. Keys: left/right = line, Home = whole recording"
+                               + (", m = mask" if self.cleanup else ""), fontsize=9)
+        self.draw_line_detail()
+        fig.canvas.mpl_connect("button_press_event", self.on_click)
+        fig.canvas.mpl_connect("key_press_event", self.on_key)
+        return fig
+
+    def draw_line_detail(self):
+        ax = self.ax_line
+        ax.clear()
+        r36 = self.r36
+        ax.set_ylim(900, 2500)
+        ax.set_xlim(0, r36.LINE * 1000)
+        for hz in (1200, 1500, 1900, 2300):
+            ax.axhline(hz, color="0.6", lw=0.6, ls="--")
+        b = np.cumsum([0, r36.SYNC, r36.PORCH, r36.YSCAN, r36.SEP, r36.SEPP, r36.CSCAN]) * 1000
+        for v in b[1:-1]:
+            ax.axvline(v, color="0.8", lw=0.6)
+        for a_, c_, lab in zip(b[:-1], b[1:], ("sync", "", "luminance", "sep", "", "colour")):
+            if lab:
+                ax.text((a_ + c_) / 2, 2470, lab, ha="center", va="top", fontsize=8, color="0.4")
+        ax.set_ylabel("Hz")
+        ax.set_xlabel("ms from the start of the line")
+        if self.sel is None:
+            ax.set_title("selected line: none", fontsize=9)
+            return
+        i = self.sel
+        r = self.recs[self.lr[i]]
+        fs = self.fs
+        s0 = self.ls[i]
+        n = int(round(r.T))
+        seg = r.f[s0:s0 + n]
+        ax.plot(np.arange(len(seg)) / fs * 1000 * (r36.LINE * fs / r.T), seg, lw=0.7, color="C0")
+        where = (f"image {self.lg[i] + 1}, line {self.ly[i]}" if self.lg[i] >= 0
+                 else "not placed in any image")
+        noise = self.ln[i]
+        quality = "good" if noise < r36.GATE_HZ else "poor"
+        ax.set_title(f"line at {mmss(self.lt[i])} ({r.name}): {where}; sync-pulse noise "
+                     f"{noise:.0f} Hz ({quality})", fontsize=9)
+
+    def select(self, i, recentre=False):
+        self.sel = i
+        for m in self.marks:
+            m.remove()
+        self.marks = []
+        t = self.lt[i]
+        dt = self.r36.LINE
+        # every reception that contributed to the same image line
+        same = np.flatnonzero((self.lg == self.lg[i]) & (self.ly == self.ly[i])) \
+            if self.lg[i] >= 0 else np.array([i])
+        for ax in (self.ax_spec, self.ax_q):     # visible even when zoomed out
+            self.marks.append(ax.axvline(t, color="c", lw=1))
+        for j in same:
+            for ax in (self.ax_spec, self.ax_q):
+                self.marks.append(ax.axvspan(self.lt[j], self.lt[j] + dt,
+                                             color="w" if ax is self.ax_spec else "k",
+                                             alpha=0.5 if j == i else 0.25, lw=0))
+        if self.lg[i] >= 0:
+            ax = self.ax_img[self.lg[i]]
+            self.marks.append(ax.axhline(self.ly[i], color="c", lw=1))
+        if recentre:
+            lo, hi = self.ax_spec.get_xlim()
+            if not lo <= t <= hi:
+                w = hi - lo
+                self.ax_spec.set_xlim(t - w / 2, t + w / 2)
+        others = len(same) - 1
+        self.status.set_text(
+            f"{mmss(t)}: " + (f"image {self.lg[i] + 1}, line {self.ly[i]}"
+                              + (f" (also received {others} more time(s), highlighted)"
+                                 if others > 0 else "")
+                              if self.lg[i] >= 0 else "line not placed in any image"))
+        self.draw_line_detail()
+        self.fig.canvas.draw_idle()
+
+    # --- events --------------------------------------------------------------
+    def nearest_line(self, t):
+        if len(self.lt) == 0:
+            return None
+        # a line occupies [start, start + LINE): pick the one containing t
+        k = np.searchsorted(self.lt, t, side="right") - 1
+        if k >= 0 and t - self.lt[k] <= self.r36.LINE:
+            return int(k)
+        return None
+
+    def on_click(self, ev):
+        tb = getattr(self.fig.canvas, "toolbar", None)
+        if tb is not None and getattr(tb, "mode", ""):
+            return
+        if ev.inaxes in (self.ax_spec, self.ax_q) and ev.xdata is not None:
+            k = self.nearest_line(ev.xdata)
+            if k is None:
+                self.status.set_text(f"{mmss(ev.xdata)}: no decoded line here")
+                self.fig.canvas.draw_idle()
+            else:
+                self.select(k)
+        elif ev.inaxes in self.ax_img and ev.ydata is not None:
+            gi = self.ax_img.index(ev.inaxes)
+            y = int(round(ev.ydata))
+            cand = np.flatnonzero((self.lg == gi) & (self.ly == y))
+            if len(cand) == 0:
+                self.status.set_text(f"image {gi + 1}, line {y}: not received")
+                self.fig.canvas.draw_idle()
+            else:
+                self.select(int(cand[np.argmin(self.ln[cand])]), recentre=True)
+
+    def on_key(self, ev):
+        if ev.key in ("left", "right") and self.sel is not None:
+            k = self.sel + (1 if ev.key == "right" else -1)
+            if 0 <= k < len(self.lt):
+                self.select(k, recentre=True)
+        elif ev.key == "home":
+            self.ax_spec.set_xlim(0, len(self.x) / self.fs)
+            self.fig.canvas.draw_idle()
+        elif ev.key == "m" and self.cleanup:
+            self.show_mask = not self.show_mask
+            for art, d in zip(self.img_art, self.images):
+                art.set_data(d["mask"] if self.show_mask and d["mask"] is not None else d["im"])
+            self.fig.canvas.draw_idle()
+
+
+def run(r36, path, cleanup, noise_spec):
+    # left/right move between lines here, not through the view history
+    for k, key in (("keymap.back", "left"), ("keymap.forward", "right")):
+        if key in plt.rcParams[k]:
+            plt.rcParams[k] = [v for v in plt.rcParams[k] if v != key]
+    view = PassView(r36, path, cleanup, noise_spec)
+    view.build_figure()
+    plt.show()

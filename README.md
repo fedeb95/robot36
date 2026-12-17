@@ -22,6 +22,13 @@ pipx install git+https://github.com/fedeb95/robot36
 
 or, in a virtual environment, `pip install git+https://github.com/fedeb95/robot36`.
 
+For the optional window (`robot36 gui`), install the `gui` extra, which adds
+matplotlib:
+
+```
+pipx install "robot36[gui] @ git+https://github.com/fedeb95/robot36"
+```
+
 Nothing to install? `robot36.py` is a single file: with `numpy`, `scipy` and
 `Pillow` available you can also run `python3 robot36.py ...` directly.
 
@@ -40,6 +47,9 @@ robot36 decode rec.wav -o image.png [--cleanup] [--start-line N]
 
 # Measure the decoder on a known image with real noise from a recording.
 robot36 bench --noise pass.wav:50-110 [--image test.png] [-o bench/]
+
+# Window: spectrogram of the recording with the decoded images aligned to it.
+robot36 gui pass.wav [--cleanup]
 ```
 
 Options:
@@ -62,6 +72,23 @@ Options:
 
 Input files are only read. Nothing is ever overwritten: output files and
 folders must not exist yet. `analyze` and `combine` also write a `report.txt`.
+
+## The window (`robot36 gui`)
+
+It decodes the recording as `analyze` does (nothing is saved) and shows:
+
+- the spectrogram of the whole recording, with the transmissions found;
+- a strip with one mark per decoded line, coloured by the noise measured on
+  its sync pulse: green = good, red = lost, grey = not placed in any image;
+- the demodulated frequency of the selected line against the Robot36
+  reference tones (sync, luminance, separator, colour);
+- the decoded images.
+
+Click the spectrogram or the strip to see which image line that moment
+became; click an image to see where its line is in the audio (all the
+receptions of that line are highlighted). Keys: left/right = previous/next
+line, Home = whole recording, m = mask of modified pixels (with `--cleanup`).
+The matplotlib toolbar zooms and pans.
 
 ## Measuring the results
 

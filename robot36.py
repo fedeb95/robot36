@@ -11,13 +11,14 @@ Usage:
   robot36 combine REC1.wav REC2.wav ... -o new_folder/ [--cleanup] [--noise F:START-END]
   robot36 decode REC.wav -o image.png [--cleanup] [--noise F:START-END]
   robot36 bench --noise PASS.wav:START-END [--image test.png] [-o new_folder/]
+  robot36 gui FULL_PASS.wav [--cleanup]     (needs matplotlib)
 
 Input files are only read. Nothing is ever overwritten: output files and
 folders must not exist yet.
 Needs numpy, scipy, Pillow; ffmpeg for formats other than WAV.
 """
 
-__version__ = "0.2.0"
+__version__ = "0.3.0.dev0"
 
 import argparse
 import os
@@ -293,9 +294,10 @@ def signal_metrics(fs, f, segs, T):
 
 
 class Recording:
-    def __init__(self, name, fs, x, cleanup=frozenset(), Pn=None):
+    def __init__(self, name, fs, x, cleanup=frozenset(), Pn=None, offset=0):
         self.name = name
         self.fs = fs
+        self.offset = offset   # position (samples) of x inside the source file
         self.cleanup = set(cleanup)
         f_plain, _ = demodulate(fs, x, False)
         if self.cleanup & {"clicks", "noise"}:
@@ -304,6 +306,7 @@ class Recording:
         else:
             f, rep = f_plain, np.zeros(len(f_plain), bool)
         self.noise_applied = "noise" in self.cleanup and Pn is not None
+        self.f = f             # demodulated frequency the image was built from
         self._build(fs, f, rep.astype(np.float32))
         # the header (timing and VIS code only, no pixels) reads from its own
         # demodulation with a slightly narrower band, which finds it more reliably
@@ -685,11 +688,10 @@ def cmd_decode(a):
         log(f"Mask of modified pixels: {mask_path(a.output)}")
 
 
-def combine(recs, outdir, cleanup, ext, scale):
-    """Group by image, align, combine and save into outdir (must be new)."""
-    for r in recs:
-        log(r.describe())
-
+def group(recs):
+    """Group the segments of the recordings by image and place them vertically.
+    Returns a list of groups (lists of segments); each placed segment gets
+    'base' (image line of its first line) and 'rec' (its Recording)."""
     def ref_of(segs):
         cv = Canvas()
         for s in segs:
@@ -763,7 +765,25 @@ def combine(recs, outdir, cleanup, ext, scale):
             continue
         log(f"{r.name} segment {r.segs.index(s)}: no reliable match (needs a header "
             f"or {MIN_LINES} good lines in common with a sharp peak): skipped")
+    return groups
 
+
+def group_name(gi, g):
+    """'image2_only_113s' or 'image1_combined_1+3': names of the image files."""
+    names = []
+    for s in g:
+        if s["rec"].name not in names:
+            names.append(s["rec"].name)
+    tag = "+".join(n.rsplit("_", 1)[-1] for n in names)
+    kind = "combined" if len(names) > 1 else "only"
+    return f"image{gi + 1}_{kind}_{tag}", names
+
+
+def combine(recs, outdir, cleanup, ext, scale):
+    """Group by image, align, combine and save into outdir (must be new)."""
+    for r in recs:
+        log(r.describe())
+    groups = group(recs)
     os.makedirs(outdir)
     multi = any(len({id(s["rec"]) for s in g}) > 1 for g in groups)
     for r in recs if multi else []:
@@ -772,13 +792,8 @@ def combine(recs, outdir, cleanup, ext, scale):
             im, mask, _ = build(placed, cleanup)
             save(im, os.path.join(outdir, f"{r.name}_decoded.{ext}"), scale, mask)
     for gi, g in enumerate(groups):
-        names = []
-        for s in g:
-            if s["rec"].name not in names:
-                names.append(s["rec"].name)
-        tag = "+".join(n.rsplit("_", 1)[-1] for n in names)
-        fn = (f"image{gi + 1}_combined_{tag}.{ext}" if len(names) > 1
-              else f"image{gi + 1}_only_{tag}.{ext}")
+        stem, names = group_name(gi, g)
+        fn = f"{stem}.{ext}"
         im, mask, st = build(g, cleanup)
         save(im, os.path.join(outdir, fn), scale, mask)
         log(f"Image {gi + 1}: from {', '.join(names)} -> {fn}: {stats_text(st)}")
@@ -841,19 +856,18 @@ def quiet_profile(fs, x, tx):
     return sum(P * n for P, n in Ps) / sum(n for _, n in Ps), used, total
 
 
-def cmd_analyze(a):
-    cl = parse_cleanup(a.cleanup)
-    check_new(a.output)
-    log(f"robot36 {__version__}, cleanups: {', '.join(sorted(cl)) or 'none'}")
-    fs, x = read_audio(a.file)
+def analyze_pass(path, cl, noise_spec=None):
+    """Read a long recording, find its transmissions and decode each one.
+    Returns (fs, x, transmissions, recordings)."""
+    fs, x = read_audio(path)
     tx = find_transmissions(fs, x)
     if not tx:
         sys.exit("no Robot36 transmission found")
     log("Transmissions found: " + ", ".join(f"{p / fs:.0f}-{q / fs:.0f}s" for p, q in tx))
     Pn = None
     if "noise" in cl:
-        if a.noise:
-            Pn = parse_noise(a.noise)[1]
+        if noise_spec:
+            Pn = parse_noise(noise_spec)[1]
         else:
             Pn, used, total = quiet_profile(fs, x, tx)
             if Pn is None:
@@ -861,10 +875,32 @@ def cmd_analyze(a):
             else:
                 log(f"Noise profile from {used / fs:.0f}s without transmissions "
                     f"({total / fs:.0f}s available)")
-    base = os.path.splitext(os.path.basename(a.file))[0]
-    recs = [Recording(f"{base}_tx{k + 1}_{p / fs:.0f}s", fs, x[p:q], cl, Pn)
+    base = os.path.splitext(os.path.basename(path))[0]
+    recs = [Recording(f"{base}_tx{k + 1}_{p / fs:.0f}s", fs, x[p:q], cl, Pn, offset=p)
             for k, (p, q) in enumerate(tx)]
+    return fs, x, tx, recs
+
+
+def cmd_analyze(a):
+    cl = parse_cleanup(a.cleanup)
+    check_new(a.output)
+    log(f"robot36 {__version__}, cleanups: {', '.join(sorted(cl)) or 'none'}")
+    _, _, _, recs = analyze_pass(a.file, cl, a.noise)
     combine(recs, a.output, cl, a.format, a.scale)
+
+
+def cmd_gui(a):
+    cl = parse_cleanup(a.cleanup)
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:          # also when run as 'python3 robot36.py'
+        sys.path.append(here)
+    try:
+        import matplotlib  # noqa: F401
+    except ImportError:
+        sys.exit("the GUI needs matplotlib: install robot36 with the 'gui' extra, e.g.\n"
+                 "  pipx install 'robot36[gui] @ git+https://github.com/fedeb95/robot36'")
+    import robot36_gui
+    robot36_gui.run(sys.modules[__name__], a.file, cl, a.noise)
 
 
 # --- bench: known image + real noise ----------------------------------------
@@ -1010,6 +1046,12 @@ def main():
                        help="noise-only stretch (seconds) for the noise cleanup, e.g. "
                             "pass.wav:50-110 ('analyze' finds one by itself)")
         p.add_argument("--scale", type=int, default=1, help="pixel upscaling (e.g. 3)")
+    g = sub.add_parser("gui", help="window with the spectrogram of a recording and the "
+                                   "decoded images aligned to the audio (needs matplotlib)")
+    g.add_argument("file")
+    g.add_argument("--cleanup", nargs="?", const="all", metavar="LIST",
+                   help="same as for 'analyze'")
+    g.add_argument("--noise", metavar="FILE:START-END", help="same as for 'analyze'")
     b = sub.add_parser("bench", help="measure the decoder on a known image with real noise")
     b.add_argument("--noise", required=True, metavar="FILE:START-END",
                    help="noise-only stretch of a real recording")
@@ -1019,7 +1061,7 @@ def main():
     b.add_argument("-o", "--output", help="new folder to save the decoded images")
     a = ap.parse_args()
     {"decode": cmd_decode, "combine": cmd_combine, "analyze": cmd_analyze,
-     "bench": cmd_bench}[a.cmd](a)
+     "gui": cmd_gui, "bench": cmd_bench}[a.cmd](a)
 
 
 if __name__ == "__main__":

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "robot36"
-version = "0.2.0"
-description = "SSTV Robot36 decoder for weak satellite recordings: noise removal, damaged headers, combining receptions"
+version = "0.3.0.dev0"
+description = "SSTV Robot36 decoder for weak satellite recordings: damaged headers, combining receptions, measured opt-in cleanups"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -20,8 +20,11 @@ classifiers = [
     "Topic :: Multimedia :: Sound/Audio :: Analysis",
 ]
 
+[project.optional-dependencies]
+gui = ["matplotlib"]
+
 [project.scripts]
 robot36 = "robot36:main"
 
 [tool.setuptools]
-py-modules = ["robot36"]
+py-modules = ["robot36", "robot36_gui"]
