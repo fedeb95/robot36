@@ -101,7 +101,7 @@ recording ─► transmissions ─► demodulation ─► sync pulses / line per
 ```
 
 Today the whole pipeline runs at once (about 2 minutes for a 7-minute pass).
-To change geometry in real time (milestone 2), the stages become cached
+To change geometry in real time (milestone 3), the stages become cached
 objects: demodulation and sync run once; changing a vertical offset, the
 line period or a horizontal shift only re-runs the stages after it, in a
 fraction of a second.
@@ -279,15 +279,7 @@ does, and saves the images.
 - [ ] README: installation per operating system, first launch of unsigned
       installers, screenshots.
 
-### Milestone 2: interactive geometry (v0.4)
-
-- Staged, cached pipeline (section 4.3).
-- Live controls for vertical position, slant, horizontal shift, segment
-  boundaries.
-- Noise stretch picked on the spectrogram; cleanups toggled live with
-  measures and mask.
-
-### Milestone 3: time and pass geometry (v0.5)
+### Milestone 2: time and pass geometry (v0.4)
 
 - Start time from the file name, the `bext` chunk or typed in; UTC times in
   the timeline, measures and report (`--start` on the command line).
@@ -300,6 +292,16 @@ does, and saves the images.
   time and location in the notes select the orbital elements, the time base
   and the observer position.
 
+### Milestone 3: interactive geometry (v0.5)
+
+Lower priority: the automatic placement already works well on real passes.
+
+- Staged, cached pipeline (section 4.3).
+- Live controls for vertical position, slant, horizontal shift, segment
+  boundaries.
+- Noise stretch picked on the spectrogram; cleanups toggled live with
+  measures and mask.
+
 ### Milestone 4: post-processing and combining (v0.6)
 
 - Levels, contrast, saturation, missing lines, upscaling; all in the report.
@@ -309,7 +311,7 @@ does, and saves the images.
 
 - Sound card input, scrolling spectrogram, images forming line by line,
   automatic save. Live recordings are named with their UTC start time, so
-  milestone 3 applies to them directly.
+  milestone 2 applies to them directly.
 
 ### Milestone 6: polish (v0.8 → 1.0)
 
