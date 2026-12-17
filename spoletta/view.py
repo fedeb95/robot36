@@ -84,10 +84,93 @@ class PassResult:
         return core.save_results(self.recs, self.groups, outdir, self.cleanup, ext, scale)
 
 
+class _Status:
+    """Status line: a callback (the application's status bar) or a text at the
+    bottom of the figure."""
+
+    def __init__(self, fig, callback):
+        self.cb, self.text = callback, ""
+        self.art = None if callback else fig.text(0.01, 0.005, "", fontsize=9)
+
+    def set_text(self, text):
+        self.text = text
+        if self.cb:
+            self.cb(text)
+        else:
+            self.art.set_text(text)
+
+    def get_text(self):
+        return self.text
+
+
+def line_snr(noise_hz):
+    return core.snr_db(noise_hz / core.HZ_PER_LEVEL)
+
+
+def metrics_html(res):
+    """The measures of a decoded recording, as HTML tables."""
+    cl = bool(res.cleanup)
+    td = lambda v: f"<td align='right'>{v}</td>"   # noqa: E731
+    out = ["<style>td,th{padding:2px 8px} th{text-align:left}</style>",
+           "<b>Images</b><table><tr><th>#</th><th>from</th>"
+           "<th>position</th><th>lines</th><th>good</th><th>SNR dB (median line)</th>"
+           + ("<th>reconstructed</th><th>replaced</th><th>smoothing</th>" if cl else "")
+           + "</tr>"]
+    for i, (g, d) in enumerate(zip(res.groups, res.images)):
+        st = d["stats"]
+        src = ", ".join(sorted({f"tx{res.recs.index(s['rec']) + 1}" for s in g}))
+        row = [i + 1, src, "from the header" if st["from_header"] else "estimated",
+               f"{st['lines']}/240", st["good"],
+               f"{st['snr']:.1f}" if st.get("snr") is not None else ""]
+        if cl:
+            row += [f"{100 * st['reconstructed']:.1f}%", f"{100 * st['replaced']:.1f}%",
+                    f"{100 * st['smoothing']:.0f}%"]
+        out.append("<tr>" + "".join(td(v) for v in row) + "</tr>")
+    out.append("</table>")
+    out.append("<br><b>Transmissions</b><table><tr><th>#</th><th>time</th><th>header</th>"
+               "<th>lines</th><th>good</th><th>longest good stretch</th><th>noise /255</th>"
+               "<th>SNR dB (good lines)</th><th>edge px</th><th>tone offset Hz</th>"
+               "<th>clock ppm</th>"
+               + ("<th>noise / edge without cleanup</th>" if cl else "") + "</tr>")
+    for k, (r, (p, q)) in enumerate(zip(res.recs, res.tx)):
+        m, mp = r.metrics, r.metrics_plain
+        total = sum(len(s["t"]) for s in r.segs)
+        hdr = ("missing" if r.hdr is None else
+               "VIS unreadable" if r.vis is None else
+               "Robot36" if r.vis == core.VIS_ROBOT36 else f"VIS {r.vis}")
+        row = [f"tx{k + 1}", f"{mmss(p / res.fs)}&ndash;{mmss(q / res.fs)}", hdr, total]
+        if m:
+            row += [f"{m['good']} ({100 * m['good'] / max(total, 1):.0f}%)",
+                    core.longest_good_run(r.segs), f"{m['noise']:.1f}", f"{m['snr']:.1f}",
+                    f"{m['edge']:.1f}", f"{m['offset']:+.0f}", f"{r.clock_ppm:+.0f}"]
+        else:
+            row += ["&lt;10", "", "", "", "", "", f"{r.clock_ppm:+.0f}"]
+        if cl:
+            row.append(f"{mp['noise']:.1f} / {mp['edge']:.1f}" if mp else "")
+        out.append("<tr>" + "".join(td(v) for v in row) + "</tr>")
+    out.append("</table><p style='color:gray'>Measured on the parts of every line whose "
+               "value is known in advance (sync pulse at 1200 Hz, porch at 1500 Hz). "
+               "<b>good</b>: lines whose sync-pulse noise is below 150 Hz. "
+               "<b>noise</b>: deviation inside the sync pulse, in grey levels out of 255; "
+               "<b>SNR</b>: 20&middot;log10(255 / noise); as a rough guide, above 30 dB the "
+               "picture looks clean, 20&ndash;30 dB grainy but readable, below 20 dB "
+               "heavily noisy. "
+               "<b>edge</b>: width of a sharp step, in pixels (lower is sharper). "
+               "<b>tone offset</b>: shift of the tones from their frequency (tuning, "
+               "sound card). <b>clock</b>: sound card sample-rate error, corrected. "
+               "<b>longest good stretch</b>: consecutive good lines (a single isolated bad "
+               "line is tolerated), i.e. how long the signal held. "
+               "<b>SNR of a transmission</b> is measured on its good lines; "
+               "<b>SNR of an image</b> is the median over all its lines, including the "
+               "lost ones, with each line's noise combined over its receptions.</p>")
+    return "".join(out)
+
+
 class PassView:
-    def __init__(self, result, fig):
+    def __init__(self, result, fig, on_status=None):
         self.res = result
         self.fig = fig
+        self.on_status = on_status
         self.r36 = core
         self.cleanup = result.cleanup
         for name in ("fs", "x", "tx", "recs", "groups", "images", "title",
@@ -101,7 +184,8 @@ class PassView:
         n = max(1, len(self.images))
         fig = self.fig
         fig.clear()
-        gs = fig.add_gridspec(4, n, height_ratios=[3, 0.35, 1.6, 4.2], hspace=0.45)
+        fig.set_layout_engine("constrained")     # titles and labels never overlap
+        gs = fig.add_gridspec(4, n, height_ratios=[2.6, 0.3, 1.4, 4.6])
         self.ax_spec = fig.add_subplot(gs[0, :])
         self.ax_q = fig.add_subplot(gs[1, :], sharex=self.ax_spec)
         self.ax_line = fig.add_subplot(gs[2, :])
@@ -119,8 +203,8 @@ class PassView:
             self.ax_spec.text(p / self.fs, SPEC_MAX_HZ * 0.97, f" tx{k + 1}", color="c",
                               va="top", fontsize=9, clip_on=True)
         self.ax_spec.set_ylabel("Hz")
-        self.ax_spec.set_title(f"{self.title}: spectrogram (lines at 1200, 1500 and 2300 Hz)",
-                               fontsize=10)
+        self.ax_spec.set_title("Spectrogram (faint lines at 1200, 1500 and 2300 Hz)",
+                               fontsize=9, loc="left")
         self.ax_spec.set_xlim(0, dur)
         self.ax_spec.xaxis.set_major_formatter(FuncFormatter(mmss))
 
@@ -134,8 +218,8 @@ class PassView:
         self.ax_q.set_ylabel("lines", rotation=0, ha="right", va="center", fontsize=9)
         self.ax_q.tick_params(labelbottom=True)
         self.ax_q.xaxis.set_major_formatter(FuncFormatter(mmss))
-        self.ax_q.text(1.0, 1.08, "green = good line, red = lost, grey = not in any image",
-                       transform=self.ax_q.transAxes, ha="right", va="bottom", fontsize=8)
+        self.ax_q.set_title("Decoded lines: green = good, red = lost, grey = not in any image",
+                            fontsize=9, loc="left")
 
         self.img_art = []
         for i, d in enumerate(self.images):
@@ -143,16 +227,17 @@ class PassView:
             self.img_art.append(ax.imshow(d["im"], interpolation="nearest"))
             ax.set_autoscale_on(False)      # markers outside must not move the limits
             st = d["stats"]
-            ax.set_title(f"image {i + 1}: {st['lines']}/240 lines"
-                         + (f", {100 * st['reconstructed']:.0f}% reconstructed"
-                            if self.cleanup else ""), fontsize=9)
+            snr = f", SNR {st['snr']:.0f} dB" if st.get("snr") is not None else ""
+            ax.set_title(f"Image {i + 1}: {st['lines']} lines, {st['good']} good{snr}",
+                         fontsize=9)
             ax.set_xticks([])
             ax.set_ylabel("line")
         self.marks = []
-        self.status = fig.text(0.01, 0.005, "Click the spectrogram, the line strip or an "
-                               "image. Keys: left/right = line in the audio, up/down = line in the image "
-                               "(Shift = 10), Home = whole recording"
-                               + (", m = mask" if self.cleanup else ""), fontsize=9)
+        self.status = _Status(fig, self.on_status)
+        self.status.set_text("Click the spectrogram, the line strip or an image. Keys: "
+                             "left/right = line in the audio, up/down = line in the image "
+                             "(Shift = 10), Home = whole recording"
+                             + (", M = mask" if self.cleanup else ""))
         self.draw_line_detail()
         # the toolbar's Home button returns to this view (whole recording), also
         # after the keys have zoomed in
@@ -180,7 +265,8 @@ class PassView:
         ax.set_ylabel("Hz")
         ax.set_xlabel("ms from the start of the line")
         if self.sel is None:
-            ax.set_title("selected line: none", fontsize=9)
+            ax.set_title("Selected line: none (click the plots, or use the arrow keys)",
+                         fontsize=9, loc="left")
             return
         i = self.sel
         r = self.recs[self.lr[i]]
@@ -193,8 +279,9 @@ class PassView:
                  else "not placed in any image")
         noise = self.ln[i]
         quality = "good" if noise < r36.GATE_HZ else "poor"
-        ax.set_title(f"line at {mmss(self.lt[i])} ({r.name}): {where}; sync-pulse noise "
-                     f"{noise:.0f} Hz ({quality})", fontsize=9)
+        ax.set_title(f"Selected line at {mmss(self.lt[i])} (tx{self.lr[i] + 1}): {where}; "
+                     f"sync-pulse noise {noise:.0f} Hz, SNR {line_snr(noise):.0f} dB "
+                     f"({quality})", fontsize=9, loc="left")
 
     def select(self, i, recentre=False, zoom=False):
         self.sel = i

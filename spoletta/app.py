@@ -12,7 +12,7 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolb
 from matplotlib.figure import Figure
 
 from . import __version__, core
-from .view import PassResult, PassView
+from .view import PassResult, PassView, metrics_html
 
 AUDIO_FILTER = "Audio (*.wav *.flac *.ogg *.mp3 *.WAV *.FLAC *.OGG *.MP3);;All files (*)"
 CLEANUP_LABELS = {
@@ -107,7 +107,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "<p>Open a recording with <b>File &rarr; Open</b> or drag it here.</p>")
         welcome.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         self.stack.addWidget(welcome)
-        self.fig = Figure(figsize=(12, 10))
+        self.fig = Figure(figsize=(12, 10), layout="constrained")
         self.canvas = FigureCanvasQTAgg(self.fig)
         self.canvas.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
         self.toolbar = NavigationToolbar2QT(self.canvas, self)
@@ -126,8 +126,16 @@ class MainWindow(QtWidgets.QMainWindow):
         dock = QtWidgets.QDockWidget("Report", self)
         dock.setObjectName("report")
         dock.setWidget(self.report)
+        self.metrics = QtWidgets.QTextBrowser()
+        self.metrics.setPlaceholderText("The measures of the decoded recording appear here.")
+        mdock = QtWidgets.QDockWidget("Measures", self)
+        mdock.setObjectName("measures")
+        mdock.setWidget(self.metrics)
+        self.addDockWidget(QtCore.Qt.DockWidgetArea.BottomDockWidgetArea, mdock)
         self.addDockWidget(QtCore.Qt.DockWidgetArea.BottomDockWidgetArea, dock)
-        self.resizeDocks([dock], [140], QtCore.Qt.Orientation.Vertical)
+        self.tabifyDockWidget(mdock, dock)
+        mdock.raise_()
+        self.resizeDocks([mdock], [230], QtCore.Qt.Orientation.Vertical)
 
         # status bar: progress and cancel
         self.bar = QtWidgets.QProgressBar(maximumWidth=260, maximum=1000)
@@ -161,6 +169,7 @@ class MainWindow(QtWidgets.QMainWindow):
         info = action(m, "Cleanups are off by default: every pixel comes from the signal")
         info.setEnabled(False)
         m = self.menuBar().addMenu("&View")
+        m.addAction(mdock.toggleViewAction())
         m.addAction(dock.toggleViewAction())
         m = self.menuBar().addMenu("&Help")
         action(m, "&How to use", self.show_help, QtGui.QKeySequence.StandardKey.HelpContents)
@@ -205,6 +214,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self.path = path
         self.report.clear()
+        self.metrics.clear()
         self.setWindowTitle(f"Spoletta - {os.path.basename(path)}")
         self.worker = Worker(path, self.cleanups(), noise_spec)
         self.worker.progress.connect(self.on_progress)
@@ -232,7 +242,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.view is not None:
             self.view.disconnect()
         self.result = res
-        self.view = PassView(res, self.fig)
+        self.view = PassView(res, self.fig, self.show_view_status)
+        self.metrics.setHtml(metrics_html(res))
         self.view.build_figure()
         self.toolbar.update()          # forget the zoom history of the last recording
         self.toolbar.push_current()    # Home = the whole recording
@@ -247,6 +258,9 @@ class MainWindow(QtWidgets.QMainWindow):
         n = len(res.images)
         self.statusBar().showMessage(f"{n} image{'s' if n != 1 else ''} found in "
                                      f"{len(res.tx)} transmission{'s' if len(res.tx) != 1 else ''}")
+
+    def show_view_status(self, text):
+        self.statusBar().showMessage(text)
 
     def on_failed(self, msg):
         if self.smoke_out:

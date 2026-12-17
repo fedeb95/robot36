@@ -45,6 +45,8 @@ def test_window_shows_and_saves(recording, tmp_path):
     win.on_done(res)
     view = win.view
     assert len(res.images) == 1 and len(view.ax_img) == 1
+    html = win.metrics.toHtml()
+    assert "Transmissions" in html and "Robot36" in html and "from the header" in html
 
     # keys: the first arrow selects the first visible line, then it moves
     view.on_key(Key("right"))

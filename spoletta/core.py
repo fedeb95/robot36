@@ -294,16 +294,20 @@ def to_lum(fr):
 def signal_metrics(fs, f, segs, T):
     """Measured on the parts of every line whose value is known in advance:
     noise = RMS deviation from 1200 Hz inside the sync pulse (in grey levels
-    out of 255); edge = 10-90% width of the 1200->1500 Hz step at the end of
-    the sync pulse (in pixels). Uses the good lines only."""
+    out of 255), and the same as a signal-to-noise ratio of the picture
+    (snr = 20 log10(255 / noise), in dB); edge = 10-90% width of the
+    1200->1500 Hz step at the end of the sync pulse (in pixels); offset =
+    median shift of the sync tone from 1200 Hz (tuning or sound card).
+    Uses the good lines only."""
     sc = T / (LINE * fs)
-    err, prof = [], []
+    err, prof, off = [], [], []
     for s in segs:
         for k, t in enumerate(s["t"]):
             if s["noise"][k] >= GATE_HZ:
                 continue
             a, b = int(t + 0.001 * fs), int(t + 0.008 * fs)
             err.append(np.mean((f[a:b] - 1200.0) ** 2))
+            off.append(np.median(f[a:b]) - 1200.0)
             c = int(round(t + SYNC * fs * sc))
             if c - int(0.002 * fs) >= 0 and c + int(0.003 * fs) <= len(f):
                 prof.append(f[c - int(0.002 * fs):c + int(0.003 * fs)])
@@ -311,8 +315,30 @@ def signal_metrics(fs, f, segs, T):
         return None
     P = (np.mean(prof, axis=0) - 1200.0) / 300.0
     edge = (np.argmax(P > 0.9) - np.argmax(P > 0.1)) / fs / PIXEL_S
-    return dict(noise=float(np.sqrt(np.median(err)) / HZ_PER_LEVEL), edge=float(edge),
-                good=len(err))
+    noise = float(np.sqrt(np.median(err)) / HZ_PER_LEVEL)
+    return dict(noise=noise, snr=snr_db(noise), edge=float(edge), good=len(err),
+                offset=float(np.median(off)))
+
+
+def snr_db(noise_levels):
+    """Signal-to-noise ratio of the picture: full scale (255) over the noise."""
+    return float(20 * np.log10(255 / max(noise_levels, 1e-3)))
+
+
+def longest_good_run(segs):
+    """Longest stretch of good lines (a single isolated bad line does not end
+    it): how long the signal held."""
+    best = 0
+    for s in segs:
+        g = s["noise"] < GATE_HZ
+        run = 0
+        for k in range(len(g)):
+            if g[k] or (0 < k < len(g) - 1 and g[k - 1] and g[k + 1]):
+                run += 1
+                best = max(best, run)
+            else:
+                run = 0
+    return best
 
 
 class Recording:
@@ -449,7 +475,11 @@ def quality_text(r):
     m, p = r.metrics, r.metrics_plain
     if m is None:
         return "not measurable (fewer than 10 good lines)"
-    txt = f"noise {m['noise']:.1f}/255, edge {m['edge']:.1f} px, {m['good']} good lines"
+    total = sum(len(s["t"]) for s in r.segs)
+    txt = (f"noise {m['noise']:.1f}/255 (SNR {m['snr']:.1f} dB), edge {m['edge']:.1f} px, "
+           f"{m['good']} good lines of {total} (longest good stretch "
+           f"{longest_good_run(r.segs)}), "
+           f"tone offset {m['offset']:+.0f} Hz")
     used = [c for c in ("clicks", "noise") if c in r.cleanup]
     if "noise" in r.cleanup and not r.noise_applied:
         used.remove("noise")
@@ -620,7 +650,17 @@ def build(segs, cleanup, only_good=False):
     imp = np.zeros((H, W), bool); alpha = np.zeros(H)
     if "image" in cleanup:
         Y, C, imp, alpha = denoise(Y, C, N)
+    # noise of each image line: sync-pulse noise of its receptions, combined
+    ncomb = np.full(H, np.nan)
+    for y, L in enumerate(cv.L):
+        if L:
+            ncomb[y] = 1 / np.sqrt(sum(1 / max(e[3], 1.0) ** 2 for e in L))
+    recv = ~np.isnan(ncomb)
     stats = dict(lines=int(have.sum()),
+                 good=int((ncomb[recv] < GATE_HZ).sum()),
+                 snr=snr_db(np.median(ncomb[recv]) / HZ_PER_LEVEL) if recv.any() else None,
+                 receptions=len({id(s.get("rec")) for s in segs}),
+                 from_header=any(s.get("from_header") for s in segs),
                  reconstructed=float((R[have] > 0).mean()) if have.any() else 0.0,
                  replaced=float(imp[have].mean()) if have.any() else 0.0,
                  smoothing=float(alpha[have].mean()) if have.any() else 0.0)
@@ -638,7 +678,8 @@ def build(segs, cleanup, only_good=False):
 
 
 def stats_text(st):
-    return (f"{st['lines']}/240 lines received; reconstructed pixels "
+    snr = f", SNR {st['snr']:.1f} dB" if st.get("snr") is not None else ""
+    return (f"{st['lines']}/240 lines received ({st['good']} good{snr}); reconstructed pixels "
             f"{100 * st['reconstructed']:.1f}%, replaced pixels {100 * st['replaced']:.1f}%, "
             f"mean smoothing {100 * st['smoothing']:.0f}%")
 

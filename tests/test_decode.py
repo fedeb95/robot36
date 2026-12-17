@@ -52,6 +52,11 @@ def test_clean_signal_decodes_with_header(clean_wav):
     assert r.hdr is not None and r.vis == core.VIS_ROBOT36
     assert st["lines"] == core.H
     assert st["reconstructed"] == 0 and st["replaced"] == 0 and mask is None
+    # measures on a clean signal: high SNR, no tone offset, one long good stretch
+    m = r.metrics
+    assert m["snr"] > 40 and abs(m["offset"]) < 5 and m["edge"] < 3
+    assert core.longest_good_run(r.segs) >= 230
+    assert st["good"] >= 235 and st["from_header"] and st["snr"] > 35
     Y = luma(im)
     assert bench.psnr(Y[bench.FLAT_ROWS], ycc[bench.FLAT_ROWS, :, 0]) > 28
     assert bench.psnr(Y[bench.DETAIL_ROWS], ycc[bench.DETAIL_ROWS, :, 0]) > 12.5

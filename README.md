@@ -68,7 +68,16 @@ shows:
   its sync pulse: green = good, red = lost, grey = not placed in any image;
 - the demodulated frequency of the selected line against the Robot36
   reference tones (sync, luminance, separator, colour);
-- the decoded images, and the report.
+- the decoded images, the measures and the report.
+
+The **Measures** panel gives, for each image, the lines received, how many
+are good and the signal-to-noise ratio; for each transmission, the header,
+the good lines and the longest stretch of them (how long the signal held),
+the noise and SNR, the sharpness of edges, the shift of the tones from their
+frequency and the sound card clock error. With cleanups, also the share of
+reconstructed, replaced and smoothed pixels, and the values without cleanup.
+All of them are measured on the parts of each line whose value is known in
+advance, so no reference image is needed.
 
 Click the spectrogram or the strip to see which image line that moment
 became; click an image to see where its line is in the audio (all the

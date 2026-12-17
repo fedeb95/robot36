@@ -12,6 +12,8 @@
 - Header: the end of the leader tone is followed through the break, so the
   VIS is read where a longer leader made it unreadable; a header-like tone
   after image lines is ignored instead of misplacing the image.
+- Measures: SNR of the picture, longest stretch of good lines, tone offset,
+  per-image good lines and SNR; shown in a Measures panel and in the report.
 - Tests and continuous integration on Windows, macOS and Linux.
 
 ## 0.2.0
