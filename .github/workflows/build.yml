@@ -43,10 +43,6 @@ jobs:
         include:
           - os: windows-latest
             target: windows-x86_64
-          - os: macos-latest
-            target: macos-arm64
-          - os: macos-15-intel
-            target: macos-x86_64
           - os: ubuntu-22.04
             target: linux-x86_64
     runs-on: ${{ matrix.os }}
@@ -123,8 +119,8 @@ jobs:
           name: installer-${{ matrix.target }}
           path: out/*
 
-  # PyPI does not wait for the installers: a busy macOS runner must not hold
-  # back the package
+  # PyPI does not wait for the installers: a slow installer build must not
+  # hold back the package
   pypi:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [tests, python-package]

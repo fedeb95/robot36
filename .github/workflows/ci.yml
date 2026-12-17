@@ -2,8 +2,7 @@ name: tests
 
 on:
   push:
-    # on main and on tags the build workflow runs these tests itself: running
-    # them twice only doubles the wait for a macOS runner
+    # on main and on tags the build workflow runs these tests itself
     branches-ignore: [main]
   pull_request:
   workflow_call:
@@ -13,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         python: ["3.12"]
         include:            # oldest and newest supported Python
           - os: ubuntu-latest

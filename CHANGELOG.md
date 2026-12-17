@@ -3,8 +3,7 @@
 ## 0.3.0 (2026-12-17)
 
 - Renamed from robot36 to **Spoletta**.
-- Desktop application (`spoletta-gui`, installers for Windows, macOS and
-  Linux): open a recording, decoding in the background, timeline with the
+- Desktop application (`spoletta-gui`, installers for Windows and Linux): open a recording, decoding in the background, timeline with the
   spectrogram, line-quality strip, line detail and images, save the images
   into a folder of your choice.
 - Package layout (`spoletta.core`, `cli`, `bench`, `view`, `app`); audio read
@@ -18,7 +17,7 @@
   and the list of images on the left, and an overview of all the images with
   the full table of measures. The mouse wheel zooms.
 
-- Tests and continuous integration on Windows, macOS and Linux.
+- Tests and continuous integration on Windows and Linux.
 
 ### Fixed
 

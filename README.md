@@ -3,7 +3,7 @@
 An **SSTV Robot36** decoder for noisy recordings: it gets the most out of a
 weak signal that fades in and out, with a damaged or missing header (VIS),
 and it measures how good the result is. It comes as a desktop application
-for Windows, macOS and Linux, and as a command-line tool.
+and as a command-line tool.
 
 It was written for recordings of whole amateur satellite passes, analysed
 after the pass, which may hold several transmissions in one file.
@@ -27,18 +27,12 @@ Download the installer for your system from the
 | System | File |
 |---|---|
 | Windows | `Spoletta-…-windows-setup.exe` (or the portable `.zip`) |
-| macOS, Apple Silicon (M1 and later) | `Spoletta-…-macos-arm64.dmg` |
-| macOS, Intel | `Spoletta-…-macos-x86_64.dmg` |
 | Linux | `Spoletta-…-linux-x86_64.AppImage` |
 
 The installers are not signed yet, so the system warns the first time:
 
 - **Windows**: in the "Windows protected your PC" window choose
   *More info* → *Run anyway*.
-- **macOS**: open the `.dmg`, drag Spoletta to Applications, then right click
-  it → *Open* → *Open*. On recent macOS versions, if there is no *Open*
-  button, go to *System Settings* → *Privacy & Security* and choose
-  *Open Anyway*.
 - **Linux**: make the file executable (`chmod +x Spoletta-*.AppImage`) and
   run it.
 
