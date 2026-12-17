@@ -1,4 +1,9 @@
-# robot36
+# Spoletta
+
+*Spoletta* is Italian for the shuttle of a loom, which carries the thread
+back and forth and weaves the cloth line after line, the way an SSTV image is
+built, and the way this program weaves together the lines of several
+receptions of the same image.
 
 A command-line **SSTV Robot36** decoder built for weak satellite recordings:
 noisy signal, damaged or missing header (VIS), several transmissions in one
@@ -17,39 +22,39 @@ reports what they do.
 Needs Python 3.9+ and, for formats other than WAV, `ffmpeg`.
 
 ```
-pipx install git+https://github.com/fedeb95/robot36
+pipx install git+https://github.com/fedeb95/spoletta
 ```
 
-or, in a virtual environment, `pip install git+https://github.com/fedeb95/robot36`.
+or, in a virtual environment, `pip install git+https://github.com/fedeb95/spoletta`.
 
-For the optional window (`robot36 gui`), install the `gui` extra, which adds
+For the optional window (`spoletta gui`), install the `gui` extra, which adds
 matplotlib:
 
 ```
-pipx install "robot36[gui] @ git+https://github.com/fedeb95/robot36"
+pipx install "spoletta[gui] @ git+https://github.com/fedeb95/spoletta"
 ```
 
-Nothing to install? `robot36.py` is a single file: with `numpy`, `scipy` and
-`Pillow` available you can also run `python3 robot36.py ...` directly.
+Nothing to install? `spoletta.py` is a single file: with `numpy`, `scipy` and
+`Pillow` available you can also run `python3 spoletta.py ...` directly.
 
 ## Usage
 
 ```
 # A whole recorded pass: finds the transmissions by itself, decodes, and
 # combines receptions of the same image.
-robot36 analyze pass.wav -o results/ [--format jpg] [--cleanup]
+spoletta analyze pass.wav -o results/ [--format jpg] [--cleanup]
 
 # Several separate recordings (or excerpts): align and combine.
-robot36 combine rec1.wav rec2.wav -o results/ [--cleanup] [--noise pass.wav:50-110]
+spoletta combine rec1.wav rec2.wav -o results/ [--cleanup] [--noise pass.wav:50-110]
 
 # A single recording.
-robot36 decode rec.wav -o image.png [--cleanup] [--start-line N]
+spoletta decode rec.wav -o image.png [--cleanup] [--start-line N]
 
 # Measure the decoder on a known image with real noise from a recording.
-robot36 bench --noise pass.wav:50-110 [--image test.png] [-o bench/]
+spoletta bench --noise pass.wav:50-110 [--image test.png] [-o bench/]
 
 # Window: spectrogram of the recording with the decoded images aligned to it.
-robot36 gui pass.wav [--cleanup]
+spoletta gui pass.wav [--cleanup]
 ```
 
 Options:
@@ -73,7 +78,7 @@ Options:
 Input files are only read. Nothing is ever overwritten: output files and
 folders must not exist yet. `analyze` and `combine` also write a `report.txt`.
 
-## The window (`robot36 gui`)
+## The window (`spoletta gui`)
 
 It decodes the recording as `analyze` does (nothing is saved) and shows:
 

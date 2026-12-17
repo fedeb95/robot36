@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""robot36 - SSTV Robot36 decoder that copes with noise, damaged or missing
+"""spoletta - SSTV Robot36 decoder that copes with noise, damaged or missing
 headers and cut recordings, and combines several receptions of one image.
 
 By default it only decodes: every pixel comes from the received signal, and
@@ -7,11 +7,11 @@ nothing is repaired, interpolated or smoothed. Cleanups are opt-in with
 --cleanup, and their effect is measured and reported.
 
 Usage:
-  robot36 analyze FULL_PASS.wav -o new_folder/ [--cleanup]
-  robot36 combine REC1.wav REC2.wav ... -o new_folder/ [--cleanup] [--noise F:START-END]
-  robot36 decode REC.wav -o image.png [--cleanup] [--noise F:START-END]
-  robot36 bench --noise PASS.wav:START-END [--image test.png] [-o new_folder/]
-  robot36 gui FULL_PASS.wav [--cleanup]     (needs matplotlib)
+  spoletta analyze FULL_PASS.wav -o new_folder/ [--cleanup]
+  spoletta combine REC1.wav REC2.wav ... -o new_folder/ [--cleanup] [--noise F:START-END]
+  spoletta decode REC.wav -o image.png [--cleanup] [--noise F:START-END]
+  spoletta bench --noise PASS.wav:START-END [--image test.png] [-o new_folder/]
+  spoletta gui FULL_PASS.wav [--cleanup]     (needs matplotlib)
 
 Input files are only read. Nothing is ever overwritten: output files and
 folders must not exist yet.
@@ -808,7 +808,7 @@ def cmd_combine(a):
     noise_needed(cl, a.noise)
     check_new(a.output)
     noise = parse_noise(a.noise) if a.noise else None
-    log(f"robot36 {__version__}, cleanups: {', '.join(sorted(cl)) or 'none'}")
+    log(f"spoletta {__version__}, cleanups: {', '.join(sorted(cl)) or 'none'}")
     combine([load(p, cl, noise) for p in a.file], a.output, cl, a.format, a.scale)
 
 
@@ -884,7 +884,7 @@ def analyze_pass(path, cl, noise_spec=None):
 def cmd_analyze(a):
     cl = parse_cleanup(a.cleanup)
     check_new(a.output)
-    log(f"robot36 {__version__}, cleanups: {', '.join(sorted(cl)) or 'none'}")
+    log(f"spoletta {__version__}, cleanups: {', '.join(sorted(cl)) or 'none'}")
     _, _, _, recs = analyze_pass(a.file, cl, a.noise)
     combine(recs, a.output, cl, a.format, a.scale)
 
@@ -892,15 +892,15 @@ def cmd_analyze(a):
 def cmd_gui(a):
     cl = parse_cleanup(a.cleanup)
     here = os.path.dirname(os.path.abspath(__file__))
-    if here not in sys.path:          # also when run as 'python3 robot36.py'
+    if here not in sys.path:          # also when run as 'python3 spoletta.py'
         sys.path.append(here)
     try:
         import matplotlib  # noqa: F401
     except ImportError:
-        sys.exit("the GUI needs matplotlib: install robot36 with the 'gui' extra, e.g.\n"
-                 "  pipx install 'robot36[gui] @ git+https://github.com/fedeb95/robot36'")
-    import robot36_gui
-    robot36_gui.run(sys.modules[__name__], a.file, cl, a.noise)
+        sys.exit("the GUI needs matplotlib: install spoletta with the 'gui' extra, e.g.\n"
+                 "  pipx install 'spoletta[gui] @ git+https://github.com/fedeb95/spoletta'")
+    import spoletta_gui
+    spoletta_gui.run(sys.modules[__name__], a.file, cl, a.noise)
 
 
 # --- bench: known image + real noise ----------------------------------------
@@ -985,7 +985,7 @@ def cmd_bench(a):
     if a.output:
         os.makedirs(a.output)
         ref.save(os.path.join(a.output, "reference.png"))
-    log(f"robot36 {__version__} bench: known image + real noise from {a.noise}")
+    log(f"spoletta {__version__} bench: known image + real noise from {a.noise}")
     log("PSNR = closeness of the decoded image to the known one, in dB (higher is better):")
     log("  all = whole image (RGB); flat = steps, bars and ramp (mostly noise);")
     log("  detail = fine lines and text (mostly sharpness). Luminance only for flat/detail.")
@@ -1020,7 +1020,7 @@ def cmd_bench(a):
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="robot36", description=__doc__,
+    ap = argparse.ArgumentParser(prog="spoletta", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)

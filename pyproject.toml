@@ -3,9 +3,9 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "robot36"
+name = "spoletta"
 version = "0.3.0.dev0"
-description = "SSTV Robot36 decoder for weak satellite recordings: damaged headers, combining receptions, measured opt-in cleanups"
+description = "Spoletta: SSTV Robot36 decoder for weak satellite recordings: damaged headers, combining receptions, measured opt-in cleanups"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -24,7 +24,7 @@ classifiers = [
 gui = ["matplotlib"]
 
 [project.scripts]
-robot36 = "robot36:main"
+spoletta = "spoletta:main"
 
 [tool.setuptools]
-py-modules = ["robot36", "robot36_gui"]
+py-modules = ["spoletta", "spoletta_gui"]

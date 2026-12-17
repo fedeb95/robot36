@@ -1,4 +1,4 @@
-"""robot36 gui - a recorded pass with the decoded images aligned to the audio.
+"""spoletta gui - a recorded pass with the decoded images aligned to the audio.
 
 Top: spectrogram of the whole recording, with the transmissions found.
 Under it: one mark per decoded line, coloured by the noise measured on its
@@ -41,7 +41,7 @@ class PassView:
     def __init__(self, r36, path, cleanup, noise_spec):
         self.r36 = r36
         self.cleanup = cleanup
-        r36.log(f"robot36 {r36.__version__} gui, cleanups: "
+        r36.log(f"spoletta {r36.__version__} gui, cleanups: "
                 f"{', '.join(sorted(cleanup)) or 'none'}")
         print("Decoding the whole recording: this can take a minute or two...",
               file=sys.stderr, flush=True)
@@ -91,7 +91,7 @@ class PassView:
     def build_figure(self):
         n = max(1, len(self.images))
         fig = plt.figure(figsize=(max(12, 4.2 * n), 10))
-        fig.canvas.manager.set_window_title(f"robot36 - {self.title}")
+        fig.canvas.manager.set_window_title(f"spoletta - {self.title}")
         gs = fig.add_gridspec(4, n, height_ratios=[3, 0.35, 1.6, 4.2], hspace=0.45)
         self.ax_spec = fig.add_subplot(gs[0, :])
         self.ax_q = fig.add_subplot(gs[1, :], sharex=self.ax_spec)
