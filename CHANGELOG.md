@@ -10,7 +10,9 @@
 - The application draws the elevation under the line strip and has a *Pass
   geometry* page: sky plot with every decoded line coloured by its quality,
   and the SNR of every line against the elevation. The selected line is
-  circled on both plots; clicking a point selects its line.
+  circled on both plots; clicking a point selects its line. The plots are
+  saved with the images (`pass_geometry.png`, also by `analyze` when
+  matplotlib is installed) or on their own, as shown, as PNG, SVG or PDF.
 - **Reception notes** (`REC.wav.spoletta.json` next to the recording, never
   modifying it) and **station profiles**: *Recording* menu, `spoletta notes`
   and `spoletta station`.

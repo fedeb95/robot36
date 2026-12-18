@@ -150,8 +150,11 @@ In this pass the first two transmissions came while the satellite was low in
 the south; the third, by far the cleanest, while it was 30–40° high in the
 north-west.
 
-*File → Save images* writes the images, their masks (with cleanups) and the
-report into a new folder inside the folder you choose. Cleanups are chosen in
+*File → Save images* writes the images, their masks (with cleanups), the
+pass geometry plots (`pass_geometry.png`, when the geometry is known) and the
+report into a new folder inside the folder you choose. *File → Save the pass
+geometry plots* saves them as shown, with the selected line, as PNG, SVG or
+PDF. Cleanups are chosen in
 the *Decoding* menu and apply when the recording is decoded (again).
 
 ## Command line
@@ -202,7 +205,9 @@ Options:
   `analyze`): see [Time and pass geometry](#time-and-pass-geometry).
 
 Input files are only read. Nothing is ever overwritten: output files and
-folders must not exist yet. `analyze` and `combine` also write a `report.txt`.
+folders must not exist yet. `analyze` and `combine` also write a `report.txt`;
+`analyze` also writes `pass_geometry.png` when the geometry is known and
+matplotlib is installed.
 
 ## Time and pass geometry
 

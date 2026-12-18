@@ -25,6 +25,7 @@ folders must not exist yet.
 """
 
 import argparse
+import os
 import sys
 
 import numpy as np
@@ -116,6 +117,15 @@ def cmd_analyze(a):
     for ln in res.context_report(a.exact_location):
         log(ln)
     res.save(a.output, a.format, a.scale, a.exact_location)
+    if res.has_geometry:
+        try:
+            from .view import GEOMETRY_FILE, save_geometry
+        except ImportError:
+            print("matplotlib is not installed: the pass geometry plots are not saved "
+                  "(pip install 'spoletta[gui]')", file=sys.stderr)
+        else:
+            path = save_geometry(res, os.path.join(a.output, GEOMETRY_FILE), a.exact_location)
+            print(f"Pass geometry plots: {path}")
 
 
 def parse_pairs(items):

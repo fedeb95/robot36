@@ -5,12 +5,14 @@ detail of the selected line, and an overview of all the images.
 Nothing here changes the decoding: it shows what 'analyze' does.
 """
 
+import os
+
 import matplotlib
 import numpy as np
 from matplotlib.colors import Normalize
 from matplotlib.ticker import FuncFormatter
 
-from . import core, orbit
+from . import __version__, core, orbit
 from .result import SPEC_MAX_HZ, line_snr
 
 NOISE_SCALE = (0, 300)   # sync-pulse noise (Hz) mapped onto the colour scale
@@ -650,3 +652,35 @@ def pick_geometry(geo, res, ev, radius=12):
     d[~ok] = np.inf
     k = int(np.argmin(d)) if len(d) else None
     return k if k is not None and d[k] <= radius else None
+
+
+GEOMETRY_FILE = "pass_geometry.png"
+
+
+def save_geometry(res, path, exact_location=False, geo=None, dpi=150):
+    """Write the pass geometry plots to path (PNG, SVG or PDF, from the
+    extension); path must not exist. geo: plots already drawn by
+    draw_geometry (as shown, with the selected line); otherwise they are drawn
+    afresh without it. Returns path, or None without geometry."""
+    if not res.has_geometry:
+        return None
+    if os.path.exists(path):
+        raise FileExistsError(f"{path} already exists: choose another name")
+    if geo is None:
+        from matplotlib.figure import Figure
+        geo = draw_geometry(res, Figure(figsize=(12, 6)))
+    sky = geo["sky"]
+    fig, title = sky.figure, sky.get_title()
+    sky.set_title(f"{res.title}\n{title}", fontsize=9)
+    meta = {}
+    ext = os.path.splitext(path)[1].lower()
+    if ext in (".png", ".svg", ".pdf"):
+        desc = "\n".join(res.image_info(None, exact_location))
+        meta = {".png": {"Software": f"spoletta {__version__}", "Description": desc},
+                ".svg": {"Creator": f"spoletta {__version__}", "Description": desc},
+                ".pdf": {"Creator": f"spoletta {__version__}", "Subject": desc}}[ext]
+    try:
+        fig.savefig(path, dpi=dpi, metadata=meta, bbox_inches="tight", pad_inches=0.2)
+    finally:
+        sky.set_title(title, fontsize=9)
+    return path

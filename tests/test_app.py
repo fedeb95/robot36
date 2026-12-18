@@ -168,6 +168,16 @@ def test_notes_and_pass_geometry(recording, tmp_path, monkeypatch):
     res.save(out)
     names = os.listdir(out)
     assert any(n.startswith("image1_") for n in names)
+    # the pass geometry plots: as shown, or afresh in the results folder
+    from PIL import Image
+    shown = app.save_geometry(res, str(tmp_path / "geo.svg"), geo=win.geo)
+    assert os.path.getsize(shown) > 1000
+    plot = app.save_geometry(res, os.path.join(out, app.GEOMETRY_FILE))
+    info = Image.open(plot).info
+    assert "JN" in info["Description"] and "spoletta" in info["Software"]
+    assert "41.9" not in info["Description"]           # locator only
+    with pytest.raises(FileExistsError):
+        app.save_geometry(res, plot)
     win.close()
     qapp.processEvents()
     os.remove(notes_mod.notes_path(recording))

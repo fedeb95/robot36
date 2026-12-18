@@ -1,5 +1,6 @@
 """Time, location, notes and pass geometry (no network: TLEs are inline)."""
 
+import importlib.util
 import os
 import struct
 from datetime import datetime, timedelta, timezone
@@ -179,6 +180,8 @@ def test_analyze_with_geometry(tmp_path):
     desc = Image.open(out / name).text["Description"]
     assert "Satellite: elevation" in desc and "Locator: JN61" not in desc  # no notes
     assert "41.9," not in desc and "41.90" not in desc
+    if importlib.util.find_spec("matplotlib"):   # the plots, with matplotlib
+        assert (out / "pass_geometry.png").exists()
 
 
 def test_decode_with_notes_and_exact_location(tmp_path):

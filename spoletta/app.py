@@ -16,8 +16,9 @@ from matplotlib.figure import Figure
 from . import __version__, cache, core, orbit
 from . import notes as notes_mod
 from .result import PassResult
-from .view import (Workspace, draw_geometry, draw_overview, image_colour, image_metrics_html,
-                   image_sources, mark_geometry, metrics_html, pick_geometry)
+from .view import (GEOMETRY_FILE, Workspace, draw_geometry, draw_overview, image_colour,
+                   image_metrics_html, image_sources, mark_geometry, metrics_html,
+                   pick_geometry, save_geometry)
 
 AUDIO_FILTER = "Audio (*.wav *.flac *.ogg *.mp3 *.WAV *.FLAC *.OGG *.MP3);;All files (*)"
 CLEANUP_LABELS = {
@@ -57,8 +58,8 @@ a point there to select its line (the arrow keys work there too).</p>
 <p>A decoding is <b>kept</b>: the same recording, with the same cleanups,
 opens again in seconds (F5 decodes it again from scratch; Decoding &rarr;
 Remove kept decodings empties the cache).</p>
-<p><b>Save images</b> writes the images, the masks and the report into a new
-folder inside the folder you choose. Nothing is ever overwritten. The saved
+<p><b>Save images</b> writes the images, the masks, the pass geometry plots and
+the report into a new folder inside the folder you choose. Nothing is ever overwritten. The saved
 files carry only the 4-character locator of your location, unless you choose
 otherwise in the File menu.</p>"""
 
@@ -268,6 +269,8 @@ class MainWindow(QtWidgets.QMainWindow):
                                QtGui.QKeySequence.StandardKey.Open)
         self.act_save = action(m, "&Save images...", self.save_dialog,
                                QtGui.QKeySequence.StandardKey.Save)
+        self.act_save_geo = action(m, "Save the pass &geometry plots...",
+                                   self.save_geometry_dialog)
         self.act_again = action(m, "&Decode again", self.decode_again,
                                 QtGui.QKeySequence("F5"))
         m.addSeparator()
@@ -355,6 +358,7 @@ class MainWindow(QtWidgets.QMainWindow):
         has = self.result is not None and not self.busy()
         self.act_open.setEnabled(not self.busy())
         self.act_save.setEnabled(has)
+        self.act_save_geo.setEnabled(has and self.result.has_geometry)
         self.act_again.setEnabled(self.path is not None and not self.busy())
         n = len(self.result.images) if self.result is not None else 0
         for a in (self.act_image, self.act_over, self.act_geo, self.act_notes):
@@ -418,10 +422,12 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def on_done(self, res):
         if self.smoke_out:
-            written = res.save(new_folder(self.smoke_out, "smoke"))
-            geo = res.has_geometry or not os.path.exists(notes_mod.notes_path(res.path))
+            out = new_folder(self.smoke_out, "smoke")
+            written = res.save(out)
+            plot = save_geometry(res, os.path.join(out, GEOMETRY_FILE))
+            geo = plot is not None or not os.path.exists(notes_mod.notes_path(res.path))
             print(f"smoke test: {len(written)} image(s) saved, pass geometry "
-                  f"{'computed' if res.has_geometry else 'missing: ' + '; '.join(res.ctx.problems)}",
+                  f"{'computed and plotted' if plot else 'missing: ' + '; '.join(res.ctx.problems)}",
                   flush=True)
             QtWidgets.QApplication.exit(0 if written and geo else 1)
             return
@@ -560,18 +566,45 @@ class MainWindow(QtWidgets.QMainWindow):
             core.REPORT.extend(self.result.report)
             core.REPORT.extend(self.result.context_report(exact))
             written = self.result.save(outdir, exact_location=exact)
+            plot = save_geometry(self.result, os.path.join(outdir, GEOMETRY_FILE), exact)
         except OSError as e:
             QtWidgets.QMessageBox.warning(self, "Spoletta", f"Could not save: {e}")
             return
         box = QtWidgets.QMessageBox(self)
         box.setWindowTitle("Spoletta")
-        box.setText(f"Saved {len(written)} image{'s' if len(written) != 1 else ''} "
-                    f"and the report in:\n{outdir}")
+        box.setText(f"Saved {len(written)} image{'s' if len(written) != 1 else ''}"
+                    + (", the pass geometry plots" if plot else "")
+                    + f" and the report in:\n{outdir}")
         opener = box.addButton("Open folder", QtWidgets.QMessageBox.ButtonRole.ActionRole)
         box.addButton(QtWidgets.QMessageBox.StandardButton.Ok)
         box.exec()
         if box.clickedButton() is opener:
             QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(outdir))
+
+    def save_geometry_dialog(self):
+        """Save the pass geometry plots as shown (with the selected line)."""
+        if self.result is None or not self.result.has_geometry:
+            return
+        start = self.settings.value("save_dir", os.path.dirname(self.result.path), str)
+        stem = os.path.splitext(self.result.title)[0]
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Save the pass geometry plots",
+            os.path.join(start, f"{stem}_pass_geometry.png"),
+            "PNG image (*.png);;SVG drawing (*.svg);;PDF (*.pdf)")
+        if not path:
+            return
+        if not os.path.splitext(path)[1]:
+            path += ".png"
+        if self.pages.currentIndex() != 2:
+            self.show_page(2)
+        try:
+            save_geometry(self.result, path, self.act_exact.isChecked(), geo=self.geo)
+        except (OSError, ValueError) as e:
+            QtWidgets.QMessageBox.warning(self, "Spoletta", f"Could not save: {e}")
+            return
+        self.cv_geo.draw_idle()
+        self.settings.setValue("save_dir", os.path.dirname(path))
+        self.statusBar().showMessage(f"Pass geometry plots saved in {path}")
 
     # --- notes and geometry -------------------------------------------------------------
     def notes_dialog(self):
@@ -605,6 +638,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.on_image_changed(ws.gi)
         if self.pages.currentIndex() == 2:
             self.show_page(2)
+        self.update_actions()
         msg = ("Pass geometry computed" if res.has_geometry else
                "Notes saved" + (": " + "; ".join(ctx.problems) if ctx.problems else ""))
         self.statusBar().showMessage(msg)
