@@ -61,7 +61,11 @@ Remove kept decodings empties the cache).</p>
 <p><b>Save images</b> writes the images, the masks, the pass geometry plots and
 the report into a new folder inside the folder you choose. Nothing is ever overwritten. The saved
 files carry only the 4-character locator of your location, unless you choose
-otherwise in the File menu.</p>"""
+otherwise in the File menu.</p>
+<p><b>Record from the sound card</b> (Recording menu, Ctrl+R) starts a recorder
+that runs on its own: it goes on if this window is closed, writes the audio to
+the disk at once, names the file with the UTC start time, and notes every loss
+of samples, filling it with silence of the same length.</p>"""
 
 
 def to_qimage(a):
@@ -282,6 +286,9 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addSeparator()
         action(m, "&Quit", self.close, QtGui.QKeySequence.StandardKey.Quit)
         m = self.menuBar().addMenu("&Recording")
+        action(m, "&Record from the sound card...", self.recorder_window,
+               QtGui.QKeySequence("Ctrl+R"))
+        m.addSeparator()
         self.act_notes = action(m, "Reception &notes...", self.notes_dialog,
                                 QtGui.QKeySequence("Ctrl+I"))
         self.act_stations = action(m, "&Station profiles...", self.stations_dialog)
@@ -665,7 +672,32 @@ class MainWindow(QtWidgets.QMainWindow):
         if urls:
             self.decode(urls[0])
 
+    def recorder_window(self):
+        from .live import RecorderWindow
+        if getattr(self, "rec_win", None) is None:
+            self.rec_win = RecorderWindow(self)
+        self.rec_win.show()
+        self.rec_win.raise_()
+        self.rec_win.activateWindow()
+
     def closeEvent(self, ev):
+        from . import record
+        if record.is_running() and not os.environ.get("SPOLETTA_SMOKE_TEST"):
+            box = QtWidgets.QMessageBox(
+                QtWidgets.QMessageBox.Icon.Question, "Spoletta",
+                "A recording is going on. It can go on without the window (open "
+                "Recording → Record from the sound card again to see it or stop it).", parent=self)
+            keep = box.addButton("Keep recording", QtWidgets.QMessageBox.ButtonRole.AcceptRole)
+            stop = box.addButton("Stop the recording", QtWidgets.QMessageBox.ButtonRole.DestructiveRole)
+            box.addButton(QtWidgets.QMessageBox.StandardButton.Cancel)
+            box.exec()
+            if box.clickedButton() not in (keep, stop):
+                ev.ignore()
+                return
+            if box.clickedButton() is stop:
+                record.request_stop()
+        if getattr(self, "rec_win", None) is not None:
+            self.rec_win.close()
         self.settings.setValue("geometry", self.saveGeometry())
         if self.worker is not None:
             self.worker.cancel = True
@@ -830,7 +862,7 @@ class NotesDialog(QtWidgets.QDialog):
                 except ValueError:
                     w = StartEdit(path)
                 form.addRow(label, w)
-            elif key == "text":
+            elif key in ("text", "recording"):
                 w = QtWidgets.QPlainTextEdit(self.notes.get(key, ""))
                 w.setMaximumHeight(80)
                 form.addRow(label, w)

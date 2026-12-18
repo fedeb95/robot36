@@ -15,7 +15,8 @@ a = Analysis(  # noqa: F821
     [os.path.join(here, "launcher.py")],
     pathex=[root],
     datas=[(icon_png, "spoletta")] + collect_data_files("skyfield"),
-    hiddenimports=["matplotlib.backends.backend_qtagg"],
+    hiddenimports=["matplotlib.backends.backend_qtagg", "spoletta.live", "spoletta.record",
+                   "sounddevice"],
     excludes=["tkinter", "PyQt5", "PyQt6", "PySide2", "IPython", "pytest", "pandas",
               "pyarrow", "grpc", "sqlalchemy", "sphinx", "jupyter", "notebook"],
 )

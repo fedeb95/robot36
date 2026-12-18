@@ -181,3 +181,68 @@ def test_notes_and_pass_geometry(recording, tmp_path, monkeypatch):
     win.close()
     qapp.processEvents()
     os.remove(notes_mod.notes_path(recording))
+
+
+def test_recorder_window(tmp_path, monkeypatch):
+    """The window starts the recorder as a process of its own, follows it with
+    the scrolling spectrogram, stops it and opens the recording."""
+    import json
+    import time
+    from spoletta import live, record
+    monkeypatch.setenv("SPOLETTA_FAKE_INPUT", json.dumps({"speed": 1, "overflow": [[2.0, 0.1]]}))
+    monkeypatch.setattr(record, "input_devices", lambda: [(3, "Fake card", 2, 48000)])
+    opened = []
+
+    class Main:
+        def decode(self, path):
+            opened.append(path)
+        raise_ = activateWindow = lambda self: None
+    qapp = app.QtWidgets.QApplication.instance() or app.QtWidgets.QApplication([])
+    settings = app.QtCore.QSettings("Spoletta", "Spoletta")
+    saved = {k: settings.value(k) for k in settings.allKeys() if k.startswith("rec_")}
+    try:
+        w = live.RecorderWindow(Main())
+        w.folder.setText(str(tmp_path / "rec"))
+        w.satellite.setText("TEST SAT")
+        w.duration.setText("")
+        assert w.start_btn.isEnabled() and w.rate.currentText() == "48000"
+        w.start()
+
+        def wait(cond, s=20):
+            t = time.time()
+            while time.time() - t < s:
+                qapp.processEvents()
+                w.poll()
+                if cond():
+                    return True
+                time.sleep(0.05)
+            return False
+        assert wait(lambda: record.is_running() and (record.read_status() or {})
+                    .get("seconds", 0) > 3)
+        assert not w.start_btn.isEnabled() and w.stop_btn.isEnabled()
+        assert not w.satellite.isEnabled()
+        assert wait(lambda: w.im is not None)
+        assert w.tail.img.shape == (w.tail.bins, w.tail.cols)
+        assert "loss" in w.losses.text()
+        # a second window (Spoletta opened again) sees the same recording
+        w2 = live.RecorderWindow(Main())
+        w2.poll()
+        assert w2.stop_btn.isEnabled() and not w2.start_btn.isEnabled()
+        w2.close()
+        w.stop()
+        assert wait(lambda: not record.is_running() and w.open_btn.isEnabled())
+        st = record.read_status()
+        assert st["reason"] == "stopped" and st["losses"] == 1
+        path = st["files"][0]
+        assert os.path.basename(path).startswith("TEST-SAT_") and path.endswith("Z.wav")
+        w.open_recording()
+        assert opened == [path]
+        w.close()
+    finally:
+        for k in list(settings.allKeys()):
+            if k.startswith("rec_"):
+                settings.remove(k)
+        for k, v in saved.items():
+            settings.setValue(k, v)
+        if record.is_running():
+            record.request_stop()

@@ -57,7 +57,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 \
             libfontconfig1 libdbus-1-3 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 \
-            libxcb-shape0 libxcb-xinerama0 libxcb-randr0 libxcb-render-util0 libxcb-image0
+            libxcb-shape0 libxcb-xinerama0 libxcb-randr0 libxcb-render-util0 libxcb-image0 \
+            libportaudio2
       - run: python -m pip install --upgrade pip
       - run: pip install ".[gui]" pyinstaller
       - name: Version
@@ -80,6 +81,22 @@ jobs:
           esac
           ls -R "$RUNNER_TEMP/out"
           test -n "$(find "$RUNNER_TEMP/out" -name 'image1_*.png')"
+
+      - name: Smoke test of the built recorder
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            macOS) APP=dist/Spoletta.app/Contents/MacOS/Spoletta ;;
+            Windows) APP=dist/Spoletta/Spoletta.exe ;;
+            *) APP=dist/Spoletta/Spoletta ;;
+          esac
+          export SPOLETTA_STATE="$RUNNER_TEMP/state"
+          "$APP" --recorder --list-devices     # PortAudio is in the package
+          SPOLETTA_FAKE_INPUT='{"speed": 4}' "$APP" --recorder -o "$RUNNER_TEMP/rec" \
+            --satellite TEST --duration 8
+          ls -l "$RUNNER_TEMP/rec"
+          test -n "$(find "$RUNNER_TEMP/rec" -name 'TEST_*Z.wav')"
+          test -n "$(find "$RUNNER_TEMP/rec" -name 'TEST_*Z.wav.spoletta.json')"
 
       - name: Windows installer and portable zip
         if: runner.os == 'Windows'

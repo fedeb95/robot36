@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.5.0 (unreleased)
+
+- **Recording from the sound card**: `spoletta record` and *Recording →
+  Record from the sound card* (Ctrl+R). The recorder is a process of its own,
+  so closing or crashing the window never stops it; the window can be opened
+  again and shows the recording going on.
+- Bounded memory (a ring buffer allocated once), a file readable at any
+  moment (header and fsync every 2 s; an interrupted recording is repaired at
+  the next start), files named with the UTC time of the first sample, which
+  also goes into the `bext` chunk and the reception notes.
+- Lost samples (sound card overflow, a jump in its clock, a disk that could
+  not keep up) are filled with silence of the same length, so later times
+  stay right, and listed in the notes and in the window.
+- Free space watched (warning, then a clean stop); a sound card that goes
+  away closes the file and a new one starts when it comes back; a new file
+  past 4 GiB, without a gap.
+- The window shows level, clipping, losses, free space, clock
+  synchronisation and a scrolling spectrogram of the last minute.
+- `spoletta record` starts without loading the decoder (under a second).
+- New dependency in the `gui` extra (and a `record` extra): `sounddevice`
+  (PortAudio).
+
 ## 0.4.0 (2026-12-18)
 
 - **Time and pass geometry**: the start of the recording is read from the

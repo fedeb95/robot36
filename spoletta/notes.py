@@ -33,6 +33,7 @@ FIELDS = [
     ("interface", "Cable or interface"),
     ("settings", "Settings (volume, squelch...)"),
     ("conditions", "Conditions"),
+    ("recording", "Recording (sound card, losses)"),
     ("text", "Notes"),
 ]
 LABELS = dict(FIELDS)

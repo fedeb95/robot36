@@ -7,6 +7,8 @@
   spoletta gui [FULL_PASS.wav] [--cleanup]
   spoletta notes REC.wav [KEY=VALUE ...] [--download-tle]
   spoletta station [NAME [KEY=VALUE ...]]
+  spoletta record -o FOLDER [--satellite NAME] [--device N] [--duration 15m]
+  spoletta record --stop | --status | --list-devices
 
 With the start time (from the file name, e.g. UMKA-1_20261215T202807Z.wav,
 from the notes or --start), the receiving location (--location, --station or
@@ -30,7 +32,7 @@ import sys
 
 import numpy as np
 
-from . import __version__, bench, orbit
+from . import __version__, bench, orbit, record
 from . import notes as notes_mod
 from .core import (LINE, build, check_new, combine, load, log, mask_path, noise_needed,
                    parse_cleanup, parse_noise, reset_report, save, stats_text)
@@ -290,6 +292,10 @@ def main(argv=None):
     st.add_argument("set", nargs="*", metavar="KEY=VALUE",
                     help="fields: " + ", ".join(notes_mod.STATION_FIELDS))
     st.add_argument("--delete", action="store_true", help="delete the profile")
+    r = sub.add_parser("record", help="record from the sound card into a new WAV file "
+                                      "(UTC start in the name; losses noted and filled "
+                                      "with silence)")
+    record.add_arguments(r)
     b = sub.add_parser("bench", help="measure the decoder on a known image with real noise")
     b.add_argument("--noise", required=True, metavar="FILE:START-END",
                    help="noise-only stretch of a real recording")
@@ -302,6 +308,6 @@ def main(argv=None):
     try:
         {"decode": cmd_decode, "combine": cmd_combine, "analyze": cmd_analyze,
          "gui": cmd_gui, "bench": bench.run, "notes": cmd_notes,
-         "station": cmd_station}[a.cmd](a)
+         "station": cmd_station, "record": record.command}[a.cmd](a)
     except RuntimeError as e:
         sys.exit(str(e))

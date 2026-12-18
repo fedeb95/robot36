@@ -27,12 +27,13 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-gui = ["PySide6-Essentials", "matplotlib", "skyfield"]
+gui = ["PySide6-Essentials", "matplotlib", "skyfield", "sounddevice"]
 orbit = ["skyfield"]
+record = ["sounddevice"]
 dev = ["pytest", "pyflakes", "build"]
 
 [project.scripts]
-spoletta = "spoletta.cli:main"
+spoletta = "spoletta.entry:main"
 
 [project.gui-scripts]
 spoletta-gui = "spoletta.app:main"

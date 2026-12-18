@@ -62,20 +62,64 @@ WAV, FLAC, OGG and MP3 are read directly; other formats need `ffmpeg`.
 
 ## Recording a pass
 
-Put the UTC start time in the file name: it is the only way to know later
-when each line was received (WAV files and Audacity projects do not store
-it). With the computer's clock synchronised (NTP), for example with `sox`:
+Spoletta records from the sound card itself: *Recording → Record from the
+sound card* (Ctrl+R) in the application, or on the command line:
+
+```
+spoletta record -o recordings/ --satellite UMKA-1 --station Home --duration 15m
+spoletta record --list-devices      # the inputs, and their numbers for --device
+spoletta record --status            # what the recorder is doing
+spoletta record --stop
+```
+
+Start a little before the satellite rises and stop after it sets (or give
+`--duration`). The recording is named with the UTC time of its first sample
+(`UMKA-1_20261220T203512Z.wav`, also in the WAV's `bext` chunk), and its
+reception notes get the start, the sound card and the satellite, so the
+[pass geometry](#time-and-pass-geometry) works at once, with nothing to
+estimate.
+
+Not losing audio comes first:
+
+- The recorder is a process of its own. The window only starts and watches
+  it: closing Spoletta, or Spoletta crashing, does not stop the recording;
+  opening the recording window again shows it going on (or stop it with
+  `spoletta record --stop`).
+- The audio goes to the disk at once, through a buffer allocated once: the
+  memory used is the same after ten minutes or ten hours. The file is
+  readable at any moment: its header is updated and the file synced to disk
+  every 2 seconds, so a power cut loses at most those seconds, and the next
+  start repairs the header of an interrupted recording.
+- A loss of samples is never hidden. When the sound card reports one, or the
+  disk could not keep up, the recorder writes silence of the same length, so
+  the times of everything after it stay right, and lists where and how long
+  in the notes of the recording (*Recording (sound card, losses)*) and in the
+  window.
+- Free space is watched: a warning under 1 GiB, and the file is closed
+  cleanly under 200 MiB. If the sound card goes away (USB cable pulled), the
+  file is closed and, when it comes back, a new file starts with its own
+  time. Past 4 GiB (about 12 hours at 48 kHz) the recording continues in a
+  new file, without a gap.
+- The window shows the level (and clipped samples: lower the volume), the
+  losses, the free space, whether the computer clock is synchronised, and a
+  scrolling spectrogram of the last minute.
+
+Keep the whole recording as it is: cutting its beginning moves every time in
+it. On Linux, recording needs PortAudio (`libportaudio2`, already in most
+distributions and in the AppImage).
+
+With another program, put the UTC start time in the file name: it is the only
+way to know later when each line was received (WAV files and Audacity
+projects do not store it). With the computer's clock synchronised (NTP), for
+example with `sox`:
 
 ```
 rec -c 1 -r 44100 "UMKA-1_$(date -u +%Y%m%dT%H%M%SZ).wav"
 ```
 
-Start a little before the satellite rises, stop with Ctrl+C after it sets,
-and keep this whole recording as it is: cutting its beginning moves every
-time in it. Spoletta reads this time and shows, for every line, the real
-time and, with the satellite's orbital elements and your location (see
-[Time and pass geometry](#time-and-pass-geometry)), its elevation, azimuth
-and range.
+Spoletta reads this time and shows, for every line, the real time and, with
+the satellite's orbital elements and your location (see [Time and pass
+geometry](#time-and-pass-geometry)), its elevation, azimuth and range.
 
 ## The application
 
@@ -176,6 +220,9 @@ spoletta bench --noise pass.wav:50-110 [--image test.png] [-o bench/]
 
 # The application, optionally opening a recording.
 spoletta gui [pass.wav] [--cleanup]
+
+# Record from the sound card (see "Recording a pass").
+spoletta record -o recordings/ --satellite UMKA-1 [--device N] [--duration 15m]
 
 # Reception notes of a recording (kept in pass.wav.spoletta.json), and
 # station profiles.

@@ -64,8 +64,13 @@ spoletta/
   __init__.py      version
   core.py          audio, demodulation, sync, header, lines, placement,
                    grouping, images, metrics, cleanups, saving
+  entry.py         the `spoletta` command (record starts without the decoder)
   cli.py           command line (decode, combine, analyze, bench, gui, notes,
-                   station)
+                   station, record)
+  record.py        the recorder: sound card → ring buffer → WAV, losses,
+                   status file; `spoletta record`
+  live.py          recording window: starts and watches the recorder,
+                   scrolling spectrogram
   bench.py         known-image test bench
   result.py        a decoded pass: lines, images, times and geometry
   orbit.py         start time, orbital elements, pass geometry
@@ -91,6 +96,9 @@ keeps the code easy to follow.
 - GUI extra: `PySide6-Essentials`, `matplotlib`.
 - Orbit extra (time and pass geometry): `skyfield` (SGP4 propagation and
   topocentric coordinates, MIT license).
+- Recording (in the GUI extra, or the `record` extra): `sounddevice`
+  (PortAudio, MIT license). Qt's own audio module is not in
+  PySide6-Essentials.
 - Later, if the spectrogram needs to be faster with long recordings:
   `pyqtgraph`.
 
@@ -106,7 +114,7 @@ recording ─► transmissions ─► demodulation ─► sync pulses / line per
 ```
 
 Today the whole pipeline runs at once (about 2 minutes for a 7-minute pass).
-To change geometry in real time (milestone 3), the stages become cached
+To change geometry in real time (kept for later, section 8), the stages become cached
 objects: demodulation and sync run once; changing a vertical offset, the
 line period or a horizontal shift only re-runs the stages after it, in a
 fraction of a second.
@@ -307,9 +315,52 @@ computed after decoding and can change (new notes) without decoding again.
 Line times use the nominal sample rate: the sound card clock error (around
 100 ppm) shifts them by less than 0.1 s over a 10-minute pass.
 
-### Milestone 3: interactive geometry (v0.5)
+### Milestone 3: recording from the sound card (v0.5)
 
-Lower priority: the automatic placement already works well on real passes.
+Decided on 2026-12-18. Not losing audio comes before everything else in this
+milestone: stability and bounded memory.
+
+- [x] The recorder is a process of its own (`spoletta record`, or started by
+      the window and left running): nothing in the window (drawing,
+      decoding, a crash) can take samples away from it. The window can be
+      closed and opened again while it records.
+- [x] Sound card → ring buffer allocated once (60 s) → writer thread → WAV.
+      Nothing is allocated per block while recording; memory is flat over
+      hours (tested on an hour of audio).
+- [x] The file is readable at any moment: header sizes and fsync every 2 s;
+      the header of an interrupted recording is repaired at the next start.
+      A new file past 4 GiB, without a gap.
+- [x] UTC time of the first sample (from the sound card's own clock where it
+      gives one) in the file name, the `bext` chunk and the notes; whether
+      the computer clock is synchronised (NTP) is noted.
+- [x] Losses noted **and filled with silence** of the same length, so later
+      times stay right: overflows the sound card reports (length from the
+      jump of its clock), jumps of its clock without the flag (> 0.5 s), a
+      writer that could not keep up (ring full). An overflow of unknown
+      length is noted without silence. All in the notes and the status.
+- [x] Free space: warning under 1 GiB, clean stop under 200 MiB. A sound card
+      that goes silent for 3 s is taken as gone: the file is closed, and a
+      new one starts when it comes back.
+- [x] Window: device, rate, channels, satellite, station profile, folder,
+      optional duration; level, clipping, losses, free space, a scrolling
+      spectrogram of the last minute read from the file in bounded slices.
+- [x] Tests with a made-up sound card: losses and silence, a stalled writer,
+      the card going away, a full disk, `kill -9` of the recorder, a stop
+      from another process, flat memory; the installers' smoke test records
+      with it too.
+
+Later (decided to wait):
+
+- Starting and stopping by itself from the predicted passes (station profile
+  and TLE: a few minutes before the rise, after the set).
+- Live preview: images forming line by line, with a decoder working on
+  bounded slices; the final decoding stays the normal one on the recorded
+  file, so the result is the same as opening it.
+
+### Kept for later: interactive geometry
+
+Decided on 2026-12-18: not implemented while the automatic placement works
+on real passes. It corrects misplaced lines; it does not recover signal.
 
 - Staged, cached pipeline (section 4.3).
 - Live controls for vertical position, slant, horizontal shift, segment
@@ -322,13 +373,7 @@ Lower priority: the automatic placement already works well on real passes.
 - Levels, contrast, saturation, missing lines, upscaling; all in the report.
 - Manual combining with the similarity measure.
 
-### Milestone 5: live reception (v0.7)
-
-- Sound card input, scrolling spectrogram, images forming line by line,
-  automatic save. Live recordings are named with their UTC start time, so
-  milestone 2 applies to them directly.
-
-### Milestone 6: polish (v0.8 → 1.0)
+### Milestone 5: polish (v0.7 → 1.0)
 
 - Italian translation; signing; Flathub; performance work; documentation.
 
