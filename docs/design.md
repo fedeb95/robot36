@@ -281,10 +281,10 @@ does, and saves the images.
       transmission.
 - [x] Tests and CI on the three operating systems.
 - [x] PyPI publishing; installers for Windows and Linux on GitHub Releases.
-- [ ] README: installation per operating system, first launch of unsigned
+- [x] README: installation per operating system, first launch of unsigned
       installers, screenshots.
 
-### Milestone 2: time and pass geometry (v0.4)
+### Milestone 2: time and pass geometry (v0.4.0)
 
 - [x] Start time from the file name, the `bext` chunk or typed in; UTC times
       in the timeline, measures and report (`--start` on the command line).

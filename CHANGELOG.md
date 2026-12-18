@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 (unreleased)
+## 0.4.0 (2026-12-18)
 
 - **Time and pass geometry**: the start of the recording is read from the
   file name (ISO 8601 in UTC), the WAV's `bext` chunk, the notes or
