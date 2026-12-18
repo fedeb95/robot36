@@ -70,13 +70,14 @@ spoletta/
   result.py        a decoded pass: lines, images, times and geometry
   orbit.py         start time, orbital elements, pass geometry
   notes.py         reception notes, station profiles, locator
+  cache.py         decodings kept between sessions (npz + JSON, no pickle)
   view.py          the pass view (spectrogram, line strip, line detail,
                    images), drawn on a matplotlib Figure
   app.py           desktop application (PySide6): window, menus, dialogs,
                    background decoding
 tests/             pytest, synthetic signals only
 packaging/         PyInstaller spec, icons, installer scripts
-docs/              this document
+docs/              this document, README screenshots
 ```
 
 `core.py` will be split further (audio, demod, geometry, image, metrics)

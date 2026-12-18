@@ -81,6 +81,13 @@ and range.
 
 Open a recording of a pass (*File → Open*, or drag it onto the window).
 Spoletta finds the Robot36 transmissions and decodes them in the background.
+The decoding is kept, so the same recording opens again in a second or two:
+it is used only if the file, the version of Spoletta and the cleanups are the
+same. *File → Decode again* (F5) repeats it from scratch. Kept decodings
+(about 50 MB for an 11-minute pass) are in your user cache folder
+(`~/.cache/spoletta` on Linux, `%LOCALAPPDATA%\spoletta\cache` on Windows),
+never next to the recording; the oldest go above 1 GB, and *Decoding →
+Remove kept decodings* empties it. The command line always decodes.
 
 Across the top is the **whole recording**: the spectrogram, a coloured bar
 over each transmission (the colour of the image it became) and a strip with
@@ -131,7 +138,8 @@ CelesTrak* or *Load from file*), the satellite's elevation is drawn under the
 line strip, every line shows where the satellite was, and *View → Pass
 geometry* (Ctrl+3) shows the pass on a sky plot, with each decoded line
 coloured by its quality, next to the SNR of every line against the
-elevation. *Recording → Station profiles* keeps your equipment and usual
+elevation; the selected line is circled on both, and clicking a point there
+selects its line. *Recording → Station profiles* keeps your equipment and usual
 location, to pick them for each recording.
 
 ![The pass geometry: the pass on a sky plot with every decoded line coloured

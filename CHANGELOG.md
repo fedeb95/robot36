@@ -9,7 +9,8 @@
   line gets the satellite's elevation, azimuth and range.
 - The application draws the elevation under the line strip and has a *Pass
   geometry* page: sky plot with every decoded line coloured by its quality,
-  and the SNR of every line against the elevation.
+  and the SNR of every line against the elevation. The selected line is
+  circled on both plots; clicking a point selects its line.
 - **Reception notes** (`REC.wav.spoletta.json` next to the recording, never
   modifying it) and **station profiles**: *Recording* menu, `spoletta notes`
   and `spoletta station`.
@@ -25,6 +26,14 @@
 - WAV files with extra chunks (bext, LIST) are read without warnings.
 
 ### Faster, less memory
+
+- The application keeps each decoding in the user's cache folder and reopens
+  the same recording in a second or two (an 11-minute pass: 1 s instead of
+  65 s). It is used only when the file's contents, the version and the
+  cleanups are the same; images are kept exactly, so saving from a kept
+  decoding writes the same files. Stored as numbers and JSON, without
+  pickle. F5 decodes again; *Decoding → Remove kept decodings*; oldest
+  removed above 1 GB.
 
 - Decoding a whole pass is many times faster (an 11-minute pass: about 1
   minute instead of 13): the pixels of each line were taken from a running

@@ -53,6 +53,7 @@ class PassResult:
                  spectrogram=True):
         self.path, self.cleanup = path, frozenset(cleanup)
         self.title = os.path.basename(path)
+        self.cached = None      # when it comes from the cache: when it was decoded
         fs, x, tx, recs = core.analyze_pass(path, self.cleanup, noise_spec, progress)
         for r in recs:
             core.log(r.describe())

@@ -147,6 +147,20 @@ def test_notes_and_pass_geometry(recording, tmp_path, monkeypatch):
     assert "elevation" in win.ws.ax_line.get_title(loc="left")
     win.show_page(2)
     assert any(ax.name == "polar" for ax in win.fig_geo.axes)
+    # the selected line is marked on both plots, and a click there selects a line
+    assert win.geo is not None and len(win.geo["marks"]) >= 3
+    old = win.ws.sel
+    win.ws.on_key(Key("right"))
+    assert win.ws.sel != old and len(win.geo["marks"]) >= 3
+    k = int(np.flatnonzero(np.isfinite(res.lel))[0])
+    win.cv_geo.draw()
+    ax = win.geo["snr"]
+    x, y = ax.transData.transform((res.lel[k], win.geo["snr_db"][k]))
+    ev = type("E", (), {"inaxes": ax, "x": x, "y": y})()
+    picked = app.pick_geometry(win.geo, res, ev)
+    assert picked is not None and abs(res.lel[picked] - res.lel[k]) < 1
+    win.on_click_geometry(ev)
+    assert win.ws.sel == picked
     # saved report and images carry the geometry, with the locator only
     core.reset_report()
     core.REPORT.extend(res.context_report())

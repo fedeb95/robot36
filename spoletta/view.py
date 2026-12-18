@@ -189,11 +189,13 @@ class Workspace:
     on_status(text): message for the status bar; on_image(gi): the current
     image changed (to update lists and measures)."""
 
-    def __init__(self, res, fig_time, fig_img, fig_line, on_status=None, on_image=None):
+    def __init__(self, res, fig_time, fig_img, fig_line, on_status=None, on_image=None,
+                 on_select=None):
         self.res, self.fs = res, res.fs
         self.ft, self.fi, self.fl = fig_time, fig_img, fig_line
         self.on_status = on_status or (lambda text: None)
         self.on_image = on_image or (lambda gi: None)
+        self.on_select = on_select or (lambda i: None)
         self.cleanup = res.cleanup
         self.lt, self.lg, self.ly, self.ln, self.lr, self.ls = (
             res.lt, res.lg, res.ly, res.ln, res.lr, res.ls)
@@ -411,6 +413,7 @@ class Workspace:
             if self.lg[i] >= 0 else "line not placed in any image"))
         self.draw_line()
         self.redraw()
+        self.on_select(i)
 
     def toggle_mask(self, on=None):
         self.show_mask = (not self.show_mask) if on is None else on
@@ -541,7 +544,8 @@ def draw_geometry(res, fig):
     """The pass seen from the station: a sky plot of the satellite's track
     with every decoded line coloured by its quality, and the SNR of each line
     against the elevation. Obstructions and the antenna's pattern show up as
-    directions where lines are lost."""
+    directions where lines are lost. Returns what mark_geometry and
+    pick_geometry need, or None without geometry."""
     fig.clear()
     fig.set_layout_engine("constrained")
     if not res.has_geometry:
@@ -553,7 +557,7 @@ def draw_geometry(res, fig):
                 + "\n\nAdd them in Recording → Reception notes.",
                 ha="center", va="center", wrap=True)
         ax.set_axis_off()
-        return
+        return None
     cm = matplotlib.colormaps[LINE_CMAP]
     nrm = Normalize(*NOISE_SCALE)
     tt, el, az, _ = res.track
@@ -600,3 +604,49 @@ def draw_geometry(res, fig):
     ax.set_title("SNR of every decoded line against the elevation", fontsize=9, loc="left")
     ax.legend(fontsize=7, loc="lower right", markerscale=2)
     ax.grid(alpha=0.3)
+    return dict(sky=sky, snr=ax, snr_db=snr, marks=[])
+
+
+SEL_COLOUR = "c"   # the selected line, as in the image and the timeline
+
+
+def mark_geometry(geo, res, i):
+    """Show line i (None: no line) on the sky plot and on the SNR plot."""
+    if geo is None:
+        return
+    for m in geo["marks"]:
+        m.remove()
+    geo["marks"] = []
+    if i is None or not np.isfinite(res.lel[i]):
+        return
+    el, az, snr = res.lel[i], res.laz[i], geo["snr_db"][i]
+    sky, ax = geo["sky"], geo["snr"]
+    ring = dict(marker="o", ms=11, mfc="none", mec=SEL_COLOUR, mew=2, zorder=5)
+    geo["marks"] += sky.plot([np.radians(az)], [90 - el], **ring)
+    geo["marks"] += ax.plot([el], [snr], **ring)
+    geo["marks"].append(ax.axvline(el, color=SEL_COLOUR, lw=0.8, ls=":", zorder=4))
+    what = f"image {res.lg[i] + 1}, line {res.ly[i]}" if res.lg[i] >= 0 else "not in any image"
+    text = f"{res.clock(res.lt[i])}  {what}\nelevation {el:.0f}°, {snr:.0f} dB"
+    geo["marks"].append(ax.annotate(
+        text, (el, snr), xytext=(10, 10), textcoords="offset points", fontsize=8,
+        color="k", zorder=6, bbox=dict(boxstyle="round,pad=0.3", fc="white", ec=SEL_COLOUR,
+                                       alpha=0.9)))
+    for m in geo["marks"]:
+        m.set_in_layout(False)     # the plots must not move when a line is selected
+
+
+def pick_geometry(geo, res, ev, radius=12):
+    """The decoded line nearest to a click on either plot (within radius
+    pixels), or None."""
+    if geo is None or ev.inaxes not in (geo["sky"], geo["snr"]):
+        return None
+    ok = np.isfinite(res.lel)
+    if ev.inaxes is geo["sky"]:
+        pts = np.column_stack([np.radians(res.laz), 90 - res.lel])
+    else:
+        pts = np.column_stack([res.lel, geo["snr_db"]])
+    xy = ev.inaxes.transData.transform(np.where(ok[:, None], pts, 0))
+    d = np.hypot(xy[:, 0] - ev.x, xy[:, 1] - ev.y)
+    d[~ok] = np.inf
+    k = int(np.argmin(d)) if len(d) else None
+    return k if k is not None and d[k] <= radius else None

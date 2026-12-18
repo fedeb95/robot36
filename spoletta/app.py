@@ -13,11 +13,11 @@ import matplotlib
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
 
-from . import __version__, core, orbit
+from . import __version__, cache, core, orbit
 from . import notes as notes_mod
 from .result import PassResult
 from .view import (Workspace, draw_geometry, draw_overview, image_colour, image_metrics_html,
-                   image_sources, metrics_html)
+                   image_sources, mark_geometry, metrics_html, pick_geometry)
 
 AUDIO_FILTER = "Audio (*.wav *.flac *.ogg *.mp3 *.WAV *.FLAC *.OGG *.MP3);;All files (*)"
 CLEANUP_LABELS = {
@@ -52,7 +52,11 @@ in the notes), the times are shown in UTC. With the receiving location and the
 satellite's orbital elements (<b>Recording &rarr; Reception notes</b>) every line
 also gets the satellite's elevation, azimuth and range: the elevation is drawn
 under the line strip, and <b>View &rarr; Pass geometry</b> shows the sky plot
-and the SNR against the elevation.</p>
+and the SNR against the elevation. The selected line is circled on both; click
+a point there to select its line (the arrow keys work there too).</p>
+<p>A decoding is <b>kept</b>: the same recording, with the same cleanups,
+opens again in seconds (F5 decodes it again from scratch; Decoding &rarr;
+Remove kept decodings empties the cache).</p>
 <p><b>Save images</b> writes the images, the masks and the report into a new
 folder inside the folder you choose. Nothing is ever overwritten. The saved
 files carry only the 4-character locator of your location, unless you choose
@@ -71,9 +75,13 @@ class Worker(QtCore.QThread):
     done = QtCore.Signal(object)
     failed = QtCore.Signal(str)
 
-    def __init__(self, path, cleanup, noise_spec=None):
+    def __init__(self, path, cleanup, noise_spec=None, use_cache=True, keep=True):
         super().__init__()
         self.path, self.cleanup, self.noise_spec = path, cleanup, noise_spec
+        # use_cache False: decode anyway, and replace what was kept. Nothing
+        # is kept with a noise profile from another file (not in the fingerprint)
+        # or when keep is False (self-test of the packaged builds)
+        self.use_cache, self.keep = use_cache, keep
         self.cancel = False
 
     def step(self, text, frac):
@@ -89,7 +97,27 @@ class Worker(QtCore.QThread):
             core.log(f"spoletta {__version__}, cleanups: "
                      f"{', '.join(sorted(self.cleanup)) or 'none'}")
             ctx = load_context(self.path)
-            res = PassResult(self.path, self.cleanup, self.noise_spec, self.step, ctx)
+            key = None
+            if not self.noise_spec and self.keep:
+                self.step("Looking for an earlier decoding", 0.0)
+                try:
+                    key = cache.fingerprint(self.path, self.cleanup)
+                except OSError:
+                    key = None
+            res = cache.load(self.path, key, ctx) if key and self.use_cache else None
+            if res is not None:
+                core.reset_report()
+                for line in res.report:
+                    core.log(line)
+                for gi, d in enumerate(res.images):
+                    core.log(f"Image {gi + 1}: {d['stem']}: {core.stats_text(d['stats'])}")
+                core.log(f"Opened from the cache: decoded on {res.cached} "
+                         "(Decode again to repeat it)")
+            else:
+                res = PassResult(self.path, self.cleanup, self.noise_spec, self.step, ctx)
+                if key:
+                    self.step("Keeping the decoding for next time", 0.99)
+                    cache.save(res, key)
             self.done.emit(res)
         except core.Cancelled:
             self.failed.emit("")
@@ -150,6 +178,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cv_line, self.cv_over = canvas(self.fig_line), canvas(self.fig_over)
         self.cv_over.mpl_connect("button_press_event", self.on_click_overview)
         self.cv_geo = canvas(self.fig_geo)
+        self.geo = None
+        self.cv_geo.mpl_connect("button_press_event", self.on_click_geometry)
+        self.cv_geo.mpl_connect("key_press_event",
+                                lambda ev: self.ws is not None and self.ws.on_key(ev))
         self.toolbar = NavigationToolbar2QT(self.cv_time, self)
         self.toolbar.setObjectName("navigation")
         self.toolbar.setWindowTitle("Spectrogram zoom")
@@ -262,6 +294,10 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addSeparator()
         info = action(m, "Cleanups are off by default: every pixel comes from the signal")
         info.setEnabled(False)
+        m.addSeparator()
+        action(m, "&Remove kept decodings", self.clear_cache).setToolTip(
+            f"Decodings are kept in {cache.cache_dir()} so that a recording opens again "
+            "in seconds; the oldest go above 1 GB")
         m = self.menuBar().addMenu("&View")
         group = QtGui.QActionGroup(self)
         self.act_image = action(m, "&One image", lambda: self.show_page(0),
@@ -342,16 +378,23 @@ class MainWindow(QtWidgets.QMainWindow):
             self.decode(path)
 
     def decode_again(self):
+        """Decode from scratch, without the kept decoding (which is replaced)."""
         if self.path:
-            self.decode(self.path)
+            self.decode(self.path, use_cache=False)
 
-    def decode(self, path, noise_spec=None):
+    def clear_cache(self):
+        mb = cache.size() / 2**20
+        cache.clear()
+        self.statusBar().showMessage(f"Kept decodings removed ({mb:.0f} MB)")
+
+    def decode(self, path, noise_spec=None, use_cache=True):
         if self.busy():
             return
         self.path = path
         self.report.clear()
         self.setWindowTitle(f"Spoletta - {os.path.basename(path)}")
-        self.worker = Worker(path, self.cleanups(), noise_spec)
+        self.worker = Worker(path, self.cleanups(), noise_spec, use_cache=use_cache,
+                             keep=not self.smoke_out)
         self.worker.progress.connect(self.on_progress)
         self.worker.logged.connect(self.report.appendPlainText)
         self.worker.done.connect(self.on_done)
@@ -385,9 +428,11 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.ws is not None:
             self.ws.disconnect()
         self.result = res
+        self.geo = None
         self.ws = Workspace(res, self.fig_time, self.fig_img, self.fig_line,
                             on_status=self.statusBar().showMessage,
-                            on_image=self.on_image_changed)
+                            on_image=self.on_image_changed,
+                            on_select=self.on_line_selected)
         self.ws.build()
         self.toolbar.update()          # forget the zoom history of the last recording
         self.toolbar.push_current()    # Home = the whole recording
@@ -405,6 +450,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 "pass geometry" if not res.has_geometry else "")
         self.statusBar().showMessage(
             f"{n} image{'s' if n != 1 else ''} found in {t} transmission{'s' if t != 1 else ''}"
+            + (f" (decoded on {res.cached}, kept: F5 decodes again)" if res.cached else "")
             + (hint or " - click the plots, or use the arrow keys"))
 
     def fill_list(self):
@@ -454,8 +500,20 @@ class MainWindow(QtWidgets.QMainWindow):
             self.over_axes = draw_overview(self.result, self.fig_over, self.ws.gi)
             self.cv_over.draw_idle()
         elif k == 2:
-            draw_geometry(self.result, self.fig_geo)
+            self.geo = draw_geometry(self.result, self.fig_geo)
+            mark_geometry(self.geo, self.result, self.ws.sel)
             self.cv_geo.draw_idle()
+
+    def on_line_selected(self, i):
+        if self.pages.currentIndex() == 2 and self.geo is not None:
+            mark_geometry(self.geo, self.result, i)
+            self.cv_geo.draw_idle()
+
+    def on_click_geometry(self, ev):
+        """Click a point of the sky plot or of the SNR plot: select that line."""
+        k = pick_geometry(self.geo, self.result, ev)
+        if k is not None and self.ws is not None:
+            self.ws.select(k, recentre=True)
 
     def on_click_overview(self, ev):
         axes = getattr(self, "over_axes", [])
