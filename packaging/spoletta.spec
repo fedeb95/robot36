@@ -9,11 +9,12 @@ version = re.search(r'__version__ = "([^"]+)"',
                     open(os.path.join(root, "spoletta", "__init__.py")).read()).group(1)
 icon_png = os.path.join(root, "spoletta", "icon.png")
 icon = os.path.join(here, "icon.ico") if sys.platform == "win32" else icon_png
+from PyInstaller.utils.hooks import collect_data_files  # noqa: E402
 
 a = Analysis(  # noqa: F821
     [os.path.join(here, "launcher.py")],
     pathex=[root],
-    datas=[(icon_png, "spoletta")],
+    datas=[(icon_png, "spoletta")] + collect_data_files("skyfield"),
     hiddenimports=["matplotlib.backends.backend_qtagg"],
     excludes=["tkinter", "PyQt5", "PyQt6", "PySide2", "IPython", "pytest", "pandas",
               "pyarrow", "grpc", "sqlalchemy", "sphinx", "jupyter", "notebook"],

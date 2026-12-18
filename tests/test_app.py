@@ -11,7 +11,7 @@ pytest.importorskip("PySide6")
 pytest.importorskip("matplotlib")
 
 from spoletta import app, bench, core  # noqa: E402
-from spoletta.view import PassResult  # noqa: E402
+from spoletta.result import PassResult  # noqa: E402
 
 FS = 44100
 
@@ -96,3 +96,64 @@ def test_window_shows_and_saves(recording, tmp_path):
     assert app.new_folder(str(tmp_path), "pass_spoletta").endswith("pass_spoletta_2")
     win.close()
     qapp.processEvents()
+
+
+def test_notes_and_pass_geometry(recording, tmp_path, monkeypatch):
+    pytest.importorskip("skyfield")
+    from test_orbit import ISS, ROME, iss_pass
+    from spoletta import notes as notes_mod, orbit
+    monkeypatch.setenv("SPOLETTA_STATIONS", str(tmp_path / "stations.json"))
+    qapp = app.QtWidgets.QApplication.instance() or app.QtWidgets.QApplication([])
+    win = app.MainWindow()
+    core.reset_report()
+    res = PassResult(recording, frozenset())
+    win.path = recording
+    win.on_done(res)
+    assert not res.has_geometry and win.ws.ax_el is None
+    win.show_page(2)                       # explains what is missing
+    assert win.pages.currentIndex() == 2
+
+    # the notes dialog: values typed in become the notes
+    start, _ = iss_pass()
+    dlg = app.NotesDialog(win, recording)
+    dlg.edits["satellite"].setText("ISS")
+    dlg.edits["start"].setText(f"{start:%Y-%m-%dT%H:%M:%SZ}")
+    se = dlg.edits["start"]
+    saved_zone = se.settings.value("start_zone")
+    iso = f"{start:%Y-%m-%dT%H:%M:%SZ}"
+    for zone in ("utc", "local", "utc"):   # the same moment in either zone
+        se.zone.setCurrentIndex(se.zone.findData(zone))
+        assert se.text() == iso
+    if saved_zone is None:        # leave the user's choice as it was
+        se.settings.remove("start_zone")
+    else:
+        se.settings.setValue("start_zone", saved_zone)
+    se.known.setChecked(False)
+    assert se.text() == "" and not se.dt.isEnabled()
+    se.known.setChecked(True)
+    assert se.text() == iso
+    dlg.edits["latitude"].setText(ROME.split(",")[0])
+    dlg.edits["longitude"].setText(ROME.split(",")[1])
+    dlg.use_tles(orbit.read_tles(ISS), "ISS")
+    v = dlg.values()
+    assert v["norad"] == "25544" and v["tle"].startswith("ISS (ZARYA)")
+    notes_mod.save_notes(recording, v)
+    win.apply_context(app.load_context(recording))
+    assert res.has_geometry and win.ws.ax_el is not None
+    assert len(res.lel) == len(res.lt) and np.nanmax(res.lel) > 30
+    assert "Orbital elements" in win.all_measures.toHtml()
+    assert "Satellite" in win.measures.toHtml()
+    win.ws.on_key(Key("right"))
+    assert "elevation" in win.ws.ax_line.get_title(loc="left")
+    win.show_page(2)
+    assert any(ax.name == "polar" for ax in win.fig_geo.axes)
+    # saved report and images carry the geometry, with the locator only
+    core.reset_report()
+    core.REPORT.extend(res.context_report())
+    out = app.new_folder(str(tmp_path), "geo")
+    res.save(out)
+    names = os.listdir(out)
+    assert any(n.startswith("image1_") for n in names)
+    win.close()
+    qapp.processEvents()
+    os.remove(notes_mod.notes_path(recording))

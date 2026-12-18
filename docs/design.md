@@ -64,8 +64,12 @@ spoletta/
   __init__.py      version
   core.py          audio, demodulation, sync, header, lines, placement,
                    grouping, images, metrics, cleanups, saving
-  cli.py           command line (decode, combine, analyze, bench, gui)
+  cli.py           command line (decode, combine, analyze, bench, gui, notes,
+                   station)
   bench.py         known-image test bench
+  result.py        a decoded pass: lines, images, times and geometry
+  orbit.py         start time, orbital elements, pass geometry
+  notes.py         reception notes, station profiles, locator
   view.py          the pass view (spectrogram, line strip, line detail,
                    images), drawn on a matplotlib Figure
   app.py           desktop application (PySide6): window, menus, dialogs,
@@ -281,16 +285,26 @@ does, and saves the images.
 
 ### Milestone 2: time and pass geometry (v0.4)
 
-- Start time from the file name, the `bext` chunk or typed in; UTC times in
-  the timeline, measures and report (`--start` on the command line).
-- Receiving location per recording (from the notes or the station
-  profile); TLE from CelesTrak or from a file.
-- Elevation, azimuth and range for every line; elevation curve under the
-  line strip; SNR against elevation; sky plot coloured by line quality.
-- Report: time, elevation and azimuth range of each transmission.
-- Reception notes and station profiles (section 5.1); the satellite, start
-  time and location in the notes select the orbital elements, the time base
-  and the observer position.
+- [x] Start time from the file name, the `bext` chunk or typed in; UTC times
+      in the timeline, measures and report (`--start` on the command line).
+- [x] Receiving location per recording (from the notes or the station
+      profile); TLE from CelesTrak or from a file.
+- [x] Elevation, azimuth and range for every line; elevation curve under the
+      line strip; SNR against elevation; sky plot coloured by line quality.
+- [x] Report: time, elevation and azimuth range of each transmission.
+- [x] Reception notes and station profiles (section 5.1); the satellite, start
+      time and location in the notes select the orbital elements, the time
+      base and the observer position.
+- [x] Notes, time and geometry in the saved images (PNG text, JPEG comment);
+      the location rounded to the 4-character locator unless asked for.
+
+Implementation notes: `orbit.py` (start time, TLE, geometry, context),
+`notes.py` (notes file, station profiles in the user's configuration folder,
+locator), `result.py` (the decoded pass with times and geometry, shared by
+the command line and the window, no graphics library). The geometry is
+computed after decoding and can change (new notes) without decoding again.
+Line times use the nominal sample rate: the sound card clock error (around
+100 ppm) shifts them by less than 0.1 s over a 10-minute pass.
 
 ### Milestone 3: interactive geometry (v0.5)
 

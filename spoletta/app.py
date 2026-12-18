@@ -2,8 +2,10 @@
 background, work on one image at a time, save the images found."""
 
 import os
+import re
 import sys
 import traceback
+from datetime import datetime, timezone
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -11,8 +13,10 @@ import matplotlib
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
 
-from . import __version__, core
-from .view import (PassResult, Workspace, draw_overview, image_colour, image_metrics_html,
+from . import __version__, core, orbit
+from . import notes as notes_mod
+from .result import PassResult
+from .view import (Workspace, draw_geometry, draw_overview, image_colour, image_metrics_html,
                    image_sources, metrics_html)
 
 AUDIO_FILTER = "Audio (*.wav *.flac *.ogg *.mp3 *.WAV *.FLAC *.OGG *.MP3);;All files (*)"
@@ -33,8 +37,8 @@ the selected line on the right. <b>View &rarr; Overview</b> shows all the images
 together with the full table of measures; click an image to work on it.</p>
 <p>Click the spectrogram or the line strip to see which image line that moment
 became (the image is chosen for you); click the image to see where its line is
-in the audio. The mouse wheel zooms the spectrogram and the image;
-double-click the image to see it whole.</p>
+in the audio. The mouse wheel zooms the spectrogram (Home shows it whole); the
+image is always shown whole.</p>
 <p><b>Keys</b> (click the plots first): left/right = previous/next line in the
 audio, up/down = line above/below in the image, Shift = 10 lines, PgUp/PgDn =
 previous/next image, Home = whole view, M = mask of modified pixels (when
@@ -42,8 +46,17 @@ cleanups are on).</p>
 <p><b>Cleanups</b> are off by default: every pixel then comes from the received
 signal. Turn them on in the Decoding menu and decode again; their effect is
 measured and shown in the mask.</p>
+<p><b>Time and pass geometry</b>: when the start of the recording is known
+(UTC time in the file name, e.g. <tt>UMKA-1_20261215T202807Z.wav</tt>, or typed
+in the notes), the times are shown in UTC. With the receiving location and the
+satellite's orbital elements (<b>Recording &rarr; Reception notes</b>) every line
+also gets the satellite's elevation, azimuth and range: the elevation is drawn
+under the line strip, and <b>View &rarr; Pass geometry</b> shows the sky plot
+and the SNR against the elevation.</p>
 <p><b>Save images</b> writes the images, the masks and the report into a new
-folder inside the folder you choose. Nothing is ever overwritten.</p>"""
+folder inside the folder you choose. Nothing is ever overwritten. The saved
+files carry only the 4-character locator of your location, unless you choose
+otherwise in the File menu.</p>"""
 
 
 def to_qimage(a):
@@ -75,7 +88,8 @@ class Worker(QtCore.QThread):
             core.reset_report()
             core.log(f"spoletta {__version__}, cleanups: "
                      f"{', '.join(sorted(self.cleanup)) or 'none'}")
-            res = PassResult(self.path, self.cleanup, self.noise_spec, self.step)
+            ctx = load_context(self.path)
+            res = PassResult(self.path, self.cleanup, self.noise_spec, self.step, ctx)
             self.done.emit(res)
         except core.Cancelled:
             self.failed.emit("")
@@ -85,6 +99,17 @@ class Worker(QtCore.QThread):
             self.failed.emit(traceback.format_exc())
         finally:
             core.LOG_HOOKS.remove(hook)
+
+
+def load_context(path, nts=None):
+    """Notes, start time and geometry of a recording; a problem with them
+    never stops the decoding."""
+    try:
+        return orbit.build_context(path, nts)
+    except (ValueError, RuntimeError, OSError) as e:
+        c = orbit.Context()
+        c.problems.append(str(e))
+        return c
 
 
 def action(menu, text, slot=None, shortcut=None):
@@ -120,9 +145,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.fig_img = Figure(figsize=(6, 4.5))
         self.fig_line = Figure(figsize=(4, 2))
         self.fig_over = Figure(figsize=(12, 6))
+        self.fig_geo = Figure(figsize=(12, 6))
         self.cv_time, self.cv_img = canvas(self.fig_time), canvas(self.fig_img)
         self.cv_line, self.cv_over = canvas(self.fig_line), canvas(self.fig_over)
         self.cv_over.mpl_connect("button_press_event", self.on_click_overview)
+        self.cv_geo = canvas(self.fig_geo)
         self.toolbar = NavigationToolbar2QT(self.cv_time, self)
         self.toolbar.setObjectName("navigation")
         self.toolbar.setWindowTitle("Spectrogram zoom")
@@ -166,6 +193,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.pages = QtWidgets.QStackedWidget()
         self.pages.addWidget(work)
         self.pages.addWidget(over)
+        self.pages.addWidget(self.cv_geo)
         main = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
         main.addWidget(self.cv_time)
         main.addWidget(self.pages)
@@ -211,7 +239,17 @@ class MainWindow(QtWidgets.QMainWindow):
         self.act_again = action(m, "&Decode again", self.decode_again,
                                 QtGui.QKeySequence("F5"))
         m.addSeparator()
+        self.act_exact = action(m, "Include the &exact location in saved files")
+        self.act_exact.setCheckable(True)
+        self.act_exact.setChecked(self.settings.value("exact_location", False, bool))
+        self.act_exact.toggled.connect(
+            lambda on: self.settings.setValue("exact_location", on))
+        m.addSeparator()
         action(m, "&Quit", self.close, QtGui.QKeySequence.StandardKey.Quit)
+        m = self.menuBar().addMenu("&Recording")
+        self.act_notes = action(m, "Reception &notes...", self.notes_dialog,
+                                QtGui.QKeySequence("Ctrl+I"))
+        self.act_stations = action(m, "&Station profiles...", self.stations_dialog)
         m = self.menuBar().addMenu("&Decoding")
         saved = set(self.settings.value("cleanups", "", str).split(",")) - {""}
         self.act_clean = {}
@@ -230,7 +268,9 @@ class MainWindow(QtWidgets.QMainWindow):
                                 QtGui.QKeySequence("Ctrl+1"))
         self.act_over = action(m, "O&verview of all images", lambda: self.show_page(1),
                                QtGui.QKeySequence("Ctrl+2"))
-        for a in (self.act_image, self.act_over):
+        self.act_geo = action(m, "Pass &geometry", lambda: self.show_page(2),
+                              QtGui.QKeySequence("Ctrl+3"))
+        for a in (self.act_image, self.act_over, self.act_geo):
             a.setCheckable(True)
             group.addAction(a)
         self.act_image.setChecked(True)
@@ -259,6 +299,9 @@ class MainWindow(QtWidgets.QMainWindow):
         tb.addSeparator()
         tb.addAction(self.act_image)
         tb.addAction(self.act_over)
+        tb.addAction(self.act_geo)
+        tb.addSeparator()
+        tb.addAction(self.act_notes)
         self.addToolBar(self.toolbar)
         self.update_actions()
         geo = self.settings.value("geometry")
@@ -278,7 +321,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.act_save.setEnabled(has)
         self.act_again.setEnabled(self.path is not None and not self.busy())
         n = len(self.result.images) if self.result is not None else 0
-        for a in (self.act_image, self.act_over):
+        for a in (self.act_image, self.act_over, self.act_geo, self.act_notes):
             a.setEnabled(has)
         self.act_prev.setEnabled(has and n > 1)
         self.act_next.setEnabled(has and n > 1)
@@ -333,8 +376,11 @@ class MainWindow(QtWidgets.QMainWindow):
     def on_done(self, res):
         if self.smoke_out:
             written = res.save(new_folder(self.smoke_out, "smoke"))
-            print(f"smoke test: {len(written)} image(s) saved", flush=True)
-            QtWidgets.QApplication.exit(0 if written else 1)
+            geo = res.has_geometry or not os.path.exists(notes_mod.notes_path(res.path))
+            print(f"smoke test: {len(written)} image(s) saved, pass geometry "
+                  f"{'computed' if res.has_geometry else 'missing: ' + '; '.join(res.ctx.problems)}",
+                  flush=True)
+            QtWidgets.QApplication.exit(0 if written and geo else 1)
             return
         if self.ws is not None:
             self.ws.disconnect()
@@ -355,9 +401,11 @@ class MainWindow(QtWidgets.QMainWindow):
             c.draw_idle()
         self.cv_img.setFocus()
         n, t = len(res.images), len(res.tx)
+        hint = (" - add the satellite and location in Recording → Reception notes for the "
+                "pass geometry" if not res.has_geometry else "")
         self.statusBar().showMessage(
             f"{n} image{'s' if n != 1 else ''} found in {t} transmission{'s' if t != 1 else ''}"
-            " - click the plots, or use the arrow keys")
+            + (hint or " - click the plots, or use the arrow keys"))
 
     def fill_list(self):
         res = self.result
@@ -401,10 +449,13 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.result is None:
             return
         self.pages.setCurrentIndex(k)
-        (self.act_image if k == 0 else self.act_over).setChecked(True)
+        (self.act_image, self.act_over, self.act_geo)[k].setChecked(True)
         if k == 1:
             self.over_axes = draw_overview(self.result, self.fig_over, self.ws.gi)
             self.cv_over.draw_idle()
+        elif k == 2:
+            draw_geometry(self.result, self.fig_geo)
+            self.cv_geo.draw_idle()
 
     def on_click_overview(self, ev):
         axes = getattr(self, "over_axes", [])
@@ -446,9 +497,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.settings.setValue("save_dir", parent)
         outdir = new_folder(parent, os.path.splitext(self.result.title)[0] + "_spoletta")
         try:
+            exact = self.act_exact.isChecked()
             core.reset_report()
             core.REPORT.extend(self.result.report)
-            written = self.result.save(outdir)
+            core.REPORT.extend(self.result.context_report(exact))
+            written = self.result.save(outdir, exact_location=exact)
         except OSError as e:
             QtWidgets.QMessageBox.warning(self, "Spoletta", f"Could not save: {e}")
             return
@@ -461,6 +514,42 @@ class MainWindow(QtWidgets.QMainWindow):
         box.exec()
         if box.clickedButton() is opener:
             QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(outdir))
+
+    # --- notes and geometry -------------------------------------------------------------
+    def notes_dialog(self):
+        if self.result is None:
+            return
+        dlg = NotesDialog(self, self.result.path)
+        if dlg.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+            return
+        try:
+            notes_mod.save_notes(self.result.path, dlg.values())
+        except OSError as e:
+            QtWidgets.QMessageBox.warning(self, "Spoletta", f"Could not save the notes: {e}")
+            return
+        self.apply_context(load_context(self.result.path))
+
+    def stations_dialog(self):
+        StationsDialog(self).exec()
+
+    def apply_context(self, ctx):
+        """New notes or geometry: redraw what shows them, no new decoding."""
+        res, ws = self.result, self.ws
+        res.set_context(ctx)
+        ws.draw_timeline()
+        ws.marks = []
+        ws.mark()
+        ws.draw_line()
+        ws.redraw()
+        self.toolbar.update()
+        self.toolbar.push_current()
+        self.all_measures.setHtml(metrics_html(res))
+        self.on_image_changed(ws.gi)
+        if self.pages.currentIndex() == 2:
+            self.show_page(2)
+        msg = ("Pass geometry computed" if res.has_geometry else
+               "Notes saved" + (": " + "; ".join(ctx.problems) if ctx.problems else ""))
+        self.statusBar().showMessage(msg)
 
     # --- misc --------------------------------------------------------------------------
     def show_help(self):
@@ -490,6 +579,448 @@ class MainWindow(QtWidgets.QMainWindow):
             self.worker.cancel = True
             self.worker.wait(120000)
         super().closeEvent(ev)
+
+
+class StartEdit(QtWidgets.QWidget):
+    """Start of the recording, picked with a calendar and a clock in UTC or in
+    the computer's local time; kept in the notes as UTC (ISO 8601, Z).
+    Unticked: the start comes from the file name, or is unknown."""
+
+    def __init__(self, path, value=""):
+        super().__init__()
+        self.settings = QtCore.QSettings("Spoletta", "Spoletta")
+        self.known = QtWidgets.QCheckBox("Known")
+        self.known.setToolTip("Tick to give the start of the recording by hand")
+        self.dt = QtWidgets.QDateTimeEdit()
+        self.dt.setCalendarPopup(True)
+        self.dt.setDisplayFormat("yyyy-MM-dd   HH:mm:ss")
+        self.dt.setToolTip("Click a part (day, hour, minute...) and use the arrows or "
+                           "the wheel, or type it; the small arrow opens a calendar")
+        self.zone = QtWidgets.QComboBox()
+        self.zone.addItem("UTC", "utc")
+        self.zone.addItem(f"local time ({self.local_name()})", "local")
+        self.zone.setCurrentIndex(max(0, self.zone.findData(
+            self.settings.value("start_zone", "local", str))))
+        self.info = QtWidgets.QLabel()
+        self.info.setStyleSheet("color: gray")
+        row = QtWidgets.QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.known)
+        row.addWidget(self.dt, 1)
+        row.addWidget(self.zone)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addLayout(row)
+        lay.addWidget(self.info)
+        t = orbit.start_from_name(path)
+        self.how = "the file name"
+        if t is None:
+            t = orbit.start_from_bext(path)
+            self.how = "the WAV bext chunk (time zone not stated)"
+        self.from_file = t
+        if t is None:          # a date in the file name is a good place to start
+            m = re.search(r"(20\d{2})-?(\d{2})-?(\d{2})", os.path.basename(path))
+            try:
+                t = datetime(*map(int, m.groups())) if m else None
+            except ValueError:
+                t = None
+            t = (t or datetime.now()).replace(hour=0, minute=0, second=0, microsecond=0)
+            self.show_naive(t)
+        else:
+            self.show_utc(t)
+        self.known.toggled.connect(self.update_info)
+        self.dt.dateTimeChanged.connect(self.update_info)
+        self.zone.currentIndexChanged.connect(self.zone_changed)
+        self.setText(value)
+
+    @staticmethod
+    def local_name():
+        off = datetime.now().astimezone().strftime("%z")
+        return f"UTC{off[:3]}:{off[3:]}" if off else "unknown"
+
+    def naive(self):
+        q = self.dt.dateTime()
+        d, t = q.date(), q.time()
+        return datetime(d.year(), d.month(), d.day(), t.hour(), t.minute(), t.second())
+
+    def show_naive(self, t):
+        self.dt.setDateTime(QtCore.QDateTime(QtCore.QDate(t.year, t.month, t.day),
+                                             QtCore.QTime(t.hour, t.minute, t.second)))
+
+    def show_utc(self, t):
+        """Show a UTC time in the chosen zone."""
+        if self.zone.currentData() == "local":
+            t = t.astimezone()
+        self.show_naive(t.replace(tzinfo=None))
+
+    def utc(self):
+        t = self.naive()
+        if self.zone.currentData() == "local":
+            return t.astimezone().astimezone(timezone.utc)   # daylight saving of that day
+        return t.replace(tzinfo=timezone.utc)
+
+    def zone_changed(self):
+        """Same moment, shown in the other zone."""
+        self.settings.setValue("start_zone", self.zone.currentData())
+        self.dt.blockSignals(True)
+        t = self.naive()
+        old = "utc" if self.zone.currentData() == "local" else "local"
+        t = t.replace(tzinfo=timezone.utc) if old == "utc" else t.astimezone()
+        self.show_utc(t.astimezone(timezone.utc))
+        self.dt.blockSignals(False)
+        self.update_info()
+
+    def text(self):
+        return f"{self.utc():%Y-%m-%dT%H:%M:%SZ}" if self.known.isChecked() else ""
+
+    def setText(self, value):
+        if value:
+            self.show_utc(orbit.parse_start(value))
+        self.known.setChecked(bool(value))
+        self.update_info()
+
+    def update_info(self):
+        on = self.known.isChecked()
+        self.dt.setEnabled(on)
+        self.zone.setEnabled(on)
+        if on:
+            u = self.utc()
+            other = (f"{u.astimezone():%Y-%m-%d %H:%M:%S} local time"
+                     if self.zone.currentData() == "utc" else orbit.format_utc(u))
+            self.info.setText(f"= {other}")
+        elif self.from_file is not None:
+            self.info.setText(f"From {self.how}: {orbit.format_utc(self.from_file)}")
+        else:
+            self.info.setText("Unknown: times are counted from the start of the file")
+
+
+class NotesDialog(QtWidgets.QDialog):
+    """The reception notes of a recording: satellite, start time, location,
+    station, orbital elements. Kept in REC.wav.spoletta.json next to it."""
+
+    def __init__(self, parent, path):
+        super().__init__(parent)
+        self.path = path
+        self.setWindowTitle(f"Reception notes - {os.path.basename(path)}")
+        self.resize(620, 760)
+        try:
+            self.notes = notes_mod.load_notes(path)
+        except RuntimeError as e:
+            QtWidgets.QMessageBox.warning(self, "Spoletta", str(e))
+            self.notes = {}
+        try:
+            self.stations = notes_mod.load_stations()
+        except RuntimeError as e:
+            QtWidgets.QMessageBox.warning(self, "Spoletta", str(e))
+            self.stations = {}
+        form = QtWidgets.QFormLayout()
+        self.edits = {}
+        for key, label in notes_mod.FIELDS:
+            if key == "station":
+                w = QtWidgets.QComboBox()
+                w.addItem("(none)", "")
+                for name in self.stations:
+                    w.addItem(name, name)
+                cur = self.notes.get("station", "")
+                if cur and cur not in self.stations:
+                    w.addItem(f"{cur} (profile not found)", cur)
+                w.setCurrentIndex(max(0, w.findData(cur)))
+                w.currentIndexChanged.connect(self.station_changed)
+                row = QtWidgets.QHBoxLayout()
+                row.addWidget(w, 1)
+                b = QtWidgets.QPushButton("Save as profile...")
+                b.clicked.connect(self.save_profile)
+                row.addWidget(b)
+                form.addRow(label, row)
+            elif key == "start":
+                try:
+                    w = StartEdit(path, self.notes.get(key, ""))
+                except ValueError:
+                    w = StartEdit(path)
+                form.addRow(label, w)
+            elif key == "text":
+                w = QtWidgets.QPlainTextEdit(self.notes.get(key, ""))
+                w.setMaximumHeight(80)
+                form.addRow(label, w)
+            else:
+                w = QtWidgets.QLineEdit(self.notes.get(key, ""))
+                form.addRow(label, w)
+            self.edits[key] = w
+        self.edits["locator"].setToolTip("Maidenhead locator, e.g. JN61fv. Latitude and "
+                                         "longitude, when given, are used instead.")
+        self.edits["frequency"].setPlaceholderText("e.g. 437.625")
+        self.station_changed()
+
+        self.tle = QtWidgets.QPlainTextEdit(self.notes.get("tle", ""))
+        self.tle.setFont(QtGui.QFontDatabase.systemFont(
+            QtGui.QFontDatabase.SystemFont.FixedFont))
+        self.tle.setPlaceholderText("Two-line elements of the satellite (name line "
+                                    "optional), downloaded or pasted")
+        self.tle.setMaximumHeight(90)
+        dl = QtWidgets.QPushButton("Download from CelesTrak")
+        dl.setToolTip("Sends only the satellite's name or NORAD number")
+        dl.clicked.connect(self.download)
+        ld = QtWidgets.QPushButton("Load from file...")
+        ld.clicked.connect(self.load_file)
+        brow = QtWidgets.QHBoxLayout()
+        brow.addWidget(dl)
+        brow.addWidget(ld)
+        brow.addStretch(1)
+        self.tle_info = QtWidgets.QLabel()
+        self.tle_info.setWordWrap(True)
+        self.tle.textChanged.connect(self.show_tle)
+        self.show_tle()
+
+        inner = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(inner)
+        lay.addLayout(form)
+        lay.addWidget(QtWidgets.QLabel("<b>Orbital elements</b> (for the pass geometry)"))
+        lay.addWidget(self.tle)
+        lay.addLayout(brow)
+        lay.addWidget(self.tle_info)
+        note = QtWidgets.QLabel(
+            "<span style='color:gray'>The notes are kept next to the recording, in "
+            f"{os.path.basename(notes_mod.notes_path(path))}; the recording is not "
+            "modified. Your location stays on this computer: CelesTrak receives only the "
+            "satellite's name or number, and saved images and reports carry only the "
+            "4-character locator unless you choose otherwise (File menu).</span>")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(inner)
+        box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Save
+                                         | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        box.accepted.connect(self.accept)
+        box.rejected.connect(self.reject)
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.addWidget(scroll)
+        outer.addWidget(box)
+
+    def values(self):
+        out = {}
+        for key, w in self.edits.items():
+            if isinstance(w, QtWidgets.QComboBox):
+                out[key] = w.currentData() or ""
+            elif isinstance(w, QtWidgets.QPlainTextEdit):
+                out[key] = w.toPlainText()
+            else:
+                out[key] = w.text()
+        out["tle"] = self.tle.toPlainText()
+        return notes_mod.clean(out)
+
+    def station_changed(self):
+        """Show the profile's values as placeholders of the empty fields."""
+        prof = self.stations.get(self.edits["station"].currentData() or "", {})
+        for key in notes_mod.STATION_FIELDS:
+            self.edits[key].setPlaceholderText(f"{prof[key]} (from the profile)"
+                                               if key in prof else "")
+
+    def save_profile(self):
+        v = self.values()
+        fields = {k: v[k] for k in notes_mod.STATION_FIELDS if k in v}
+        if not fields:
+            QtWidgets.QMessageBox.information(
+                self, "Spoletta", "Fill in the location or the equipment first: they are "
+                "what a station profile remembers.")
+            return
+        name, ok = QtWidgets.QInputDialog.getText(
+            self, "Station profile", "Name of the profile (e.g. Home, Portable):",
+            text=v.get("station", ""))
+        name = name.strip()
+        if not ok or not name:
+            return
+        self.stations[name] = fields
+        try:
+            notes_mod.save_stations(self.stations)
+        except OSError as e:
+            QtWidgets.QMessageBox.warning(self, "Spoletta", f"Could not save: {e}")
+            return
+        combo = self.edits["station"]
+        if combo.findData(name) < 0:
+            combo.addItem(name, name)
+        combo.setCurrentIndex(combo.findData(name))
+        for k in fields:       # now they come from the profile
+            self.edits[k].clear()
+        self.station_changed()
+
+    def show_tle(self):
+        tles = orbit.read_tles(self.tle.toPlainText())
+        if not self.tle.toPlainText().strip():
+            self.tle_info.setText("")
+        elif not tles:
+            self.tle_info.setText("<span style='color:#c00'>No valid TLE in the text</span>")
+        else:
+            t = tles[0]
+            self.tle_info.setText(f"{t[0]}, NORAD {orbit.tle_norad(t)}, epoch "
+                                  f"{orbit.format_utc(orbit.tle_epoch(t), False)}"
+                                  + (f" (+{len(tles) - 1} more sets)" if len(tles) > 1 else ""))
+
+    def start_time(self):
+        txt = self.edits["start"].text().strip()
+        if txt:
+            return orbit.parse_start(txt)
+        return orbit.start_from_name(self.path) or orbit.start_from_bext(self.path)
+
+    def download(self):
+        v = self.values()
+        sat = v.get("norad") or v.get("satellite")
+        if not sat:
+            QtWidgets.QMessageBox.information(self, "Spoletta",
+                                              "Write the satellite's name or NORAD number "
+                                              "first.")
+            return
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+        try:
+            tles = orbit.download_tle(sat)
+        except (RuntimeError, ValueError) as e:
+            QtWidgets.QApplication.restoreOverrideCursor()
+            QtWidgets.QMessageBox.warning(self, "Spoletta", str(e))
+            return
+        QtWidgets.QApplication.restoreOverrideCursor()
+        self.use_tles(tles, sat)
+
+    def load_file(self):
+        fn, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Orbital elements", os.path.dirname(self.path),
+            "TLE (*.tle *.txt *.3le);;All files (*)")
+        if not fn:
+            return
+        try:
+            with open(fn, encoding="utf-8", errors="replace") as fh:
+                tles = orbit.read_tles(fh.read())
+        except OSError as e:
+            QtWidgets.QMessageBox.warning(self, "Spoletta", str(e))
+            return
+        v = self.values()
+        self.use_tles(tles, v.get("norad") or v.get("satellite"))
+
+    def use_tles(self, tles, sat):
+        """Keep the set of the satellite nearest to the recording's date."""
+        try:
+            start = self.start_time()
+        except ValueError:
+            start = None
+        try:
+            one = len({orbit.tle_norad(t) for t in tles}) == 1
+            t = orbit.pick_tle(tles, None if one else sat, start)
+        except ValueError as e:
+            QtWidgets.QMessageBox.warning(self, "Spoletta", str(e))
+            return
+        self.tle.setPlainText(orbit.tle_text(t))
+        if not self.edits["norad"].text():
+            self.edits["norad"].setText(str(orbit.tle_norad(t)))
+        if start is not None and abs((orbit.tle_epoch(t) - start).days) > orbit.OLD_TLE_DAYS:
+            QtWidgets.QMessageBox.information(
+                self, "Spoletta",
+                f"These elements are from {orbit.tle_epoch(t):%Y-%m-%d}, "
+                f"{abs((orbit.tle_epoch(t) - start).days)} days away from the recording: "
+                "positions may be off. For an old recording, load elements from the day "
+                "of the pass (e.g. from Space-Track) from a file.")
+
+    def accept(self):
+        v = self.values()
+        try:
+            notes_mod.location(v)
+            for k in ("frequency", "altitude"):
+                if v.get(k):
+                    float(v[k])
+            if v.get("tle") and not orbit.read_tles(v["tle"]):
+                raise ValueError("the orbital elements are not a valid TLE")
+        except ValueError as e:
+            QtWidgets.QMessageBox.warning(self, "Spoletta", str(e))
+            return
+        super().accept()
+
+
+class StationsDialog(QtWidgets.QDialog):
+    """Create, change and delete the station profiles."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Station profiles")
+        self.resize(640, 420)
+        try:
+            self.stations = notes_mod.load_stations()
+        except RuntimeError as e:
+            QtWidgets.QMessageBox.warning(self, "Spoletta", str(e))
+            self.stations = {}
+        self.list = QtWidgets.QListWidget()
+        self.list.addItems(list(self.stations))
+        self.list.currentTextChanged.connect(self.show_profile)
+        form = QtWidgets.QFormLayout()
+        self.edits = {}
+        for k in notes_mod.STATION_FIELDS:
+            self.edits[k] = QtWidgets.QLineEdit()
+            form.addRow(notes_mod.LABELS[k], self.edits[k])
+        new = QtWidgets.QPushButton("New...")
+        new.clicked.connect(self.new_profile)
+        delete = QtWidgets.QPushButton("Delete")
+        delete.clicked.connect(self.delete_profile)
+        save = QtWidgets.QPushButton("Save")
+        save.clicked.connect(self.save_profile)
+        buttons = QtWidgets.QHBoxLayout()
+        for b in (new, delete, save):
+            buttons.addWidget(b)
+        right = QtWidgets.QVBoxLayout()
+        right.addLayout(form)
+        right.addLayout(buttons)
+        right.addStretch(1)
+        top = QtWidgets.QHBoxLayout()
+        top.addWidget(self.list, 1)
+        top.addLayout(right, 2)
+        close = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Close)
+        close.rejected.connect(self.reject)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.addLayout(top)
+        lay.addWidget(QtWidgets.QLabel(
+            f"<span style='color:gray'>Kept on this computer in "
+            f"{notes_mod.stations_path()}</span>"))
+        lay.addWidget(close)
+        if self.stations:
+            self.list.setCurrentRow(0)
+
+    def show_profile(self, name):
+        d = self.stations.get(name, {})
+        for k, w in self.edits.items():
+            w.setText(d.get(k, ""))
+
+    def new_profile(self):
+        name, ok = QtWidgets.QInputDialog.getText(self, "Station profile", "Name:")
+        name = name.strip()
+        if ok and name and name not in self.stations:
+            self.stations[name] = {}
+            self.list.addItem(name)
+            self.list.setCurrentRow(self.list.count() - 1)
+
+    def delete_profile(self):
+        item = self.list.currentItem()
+        if item is None:
+            return
+        self.stations.pop(item.text(), None)
+        self.list.takeItem(self.list.row(item))
+        self.write()
+
+    def save_profile(self):
+        item = self.list.currentItem()
+        if item is None:
+            return
+        d = notes_mod.clean({k: w.text() for k, w in self.edits.items()})
+        try:
+            notes_mod.location(d)
+            if d.get("altitude"):
+                float(d["altitude"])
+        except ValueError as e:
+            QtWidgets.QMessageBox.warning(self, "Spoletta", str(e))
+            return
+        self.stations[item.text()] = d
+        self.write()
+
+    def write(self):
+        try:
+            notes_mod.save_stations(self.stations)
+        except OSError as e:
+            QtWidgets.QMessageBox.warning(self, "Spoletta", f"Could not save: {e}")
 
 
 def new_folder(parent, name):

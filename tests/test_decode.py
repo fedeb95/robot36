@@ -134,3 +134,20 @@ def test_headerless_recording_is_placed(tmp_path):
 # sync-pulse noise 17.5 levels
 FLAT_NOISY_MIN = 22.0
 NOISE_METRIC_MAX = 21.0
+
+
+def test_fading_transmission_is_kept_to_the_end():
+    """The sync pulses fade out before the picture does: the transmission must
+    not stop at the last pulse found (here at a chunk boundary), or the bottom
+    of the image is lost."""
+    clean, _ = bench.encode(bench.test_pattern(), FS)
+    start = 43 * FS          # the last strong line falls just before 60 s
+    x = np.zeros(start + len(clean) + 30 * FS, np.float32)
+    x[start:start + len(clean)] = clean
+    rng = np.random.default_rng(3)
+    fade = 59 * FS           # from here the pulses drown in the noise
+    x[fade:] += 4 * np.std(clean) * rng.standard_normal(len(x) - fade).astype(np.float32)
+    tx = core.find_transmissions(FS, x / np.max(np.abs(x)))
+    assert len(tx) == 1
+    p, q = tx[0]
+    assert p <= start and q >= start + len(clean)

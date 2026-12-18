@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.4.0 (unreleased)
+
+- **Time and pass geometry**: the start of the recording is read from the
+  file name (ISO 8601 in UTC), the WAV's `bext` chunk, the notes or
+  `--start`; times are shown in UTC. With the receiving location and the
+  satellite's orbital elements (TLE from a file or from CelesTrak), every
+  line gets the satellite's elevation, azimuth and range.
+- The application draws the elevation under the line strip and has a *Pass
+  geometry* page: sky plot with every decoded line coloured by its quality,
+  and the SNR of every line against the elevation.
+- **Reception notes** (`REC.wav.spoletta.json` next to the recording, never
+  modifying it) and **station profiles**: *Recording* menu, `spoletta notes`
+  and `spoletta station`.
+  In the application the start of the recording is picked with a calendar
+  and a clock, in UTC or in the computer's local time (converted with that
+  day's daylight saving).
+- Report and saved images carry the notes, the time and the geometry (PNG
+  text chunks, JPEG comment); the location only as a 4-character locator
+  unless asked for.
+- New options for `decode` and `analyze`: `--start`, `--location`,
+  `--station`, `--satellite`, `--tle`, `--download-tle`, `--exact-location`.
+- `orbit` extra (`skyfield`); included in the `gui` extra and the installers.
+- WAV files with extra chunks (bext, LIST) are read without warnings.
+
+### Faster, less memory
+
+- Decoding a whole pass is many times faster (an 11-minute pass: about 1
+  minute instead of 13): the pixels of each line were taken from a running
+  sum recomputed over the whole transmission for every line; now it is
+  computed once. The decoded images are identical, pixel by pixel.
+- Less memory: the WAV file is mapped instead of copied, the spectrogram is
+  computed in blocks during decoding and the audio is then released, large
+  temporary arrays are freed earlier (peak about 640 MB instead of 720 MB,
+  and 250 MB instead of 360 MB kept after decoding, on that pass).
+
+### Fixed
+
+- The mouse wheel no longer zooms the image, which could not easily be put
+  back as it was: the image is always shown whole. The spectrogram still
+  zooms (Home shows the whole recording).
+- A transmission whose signal fades out was cut at the last sync pulse found,
+  so the bottom of its image was lost when that pulse fell at the end of an
+  analysis window. It is now kept up to one image length past the last pulse
+  (never into the next transmission), as when the same audio is decoded on
+  its own.
+
 ## 0.3.0 (2026-12-17)
 
 - Renamed from robot36 to **Spoletta**.

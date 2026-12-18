@@ -42,7 +42,9 @@ Needs Python 3.10 or later.
 
 ```
 pipx install spoletta            # command line only
-pipx install "spoletta[gui]"     # command line and application (spoletta-gui)
+pipx install "spoletta[orbit]"   # command line with the pass geometry
+pipx install "spoletta[gui]"     # command line and application (spoletta-gui),
+                                 # pass geometry included
 ```
 
 To try the development version from GitHub:
@@ -62,8 +64,10 @@ rec -c 1 -r 44100 "UMKA-1_$(date -u +%Y%m%dT%H%M%SZ).wav"
 
 Start a little before the satellite rises, stop with Ctrl+C after it sets,
 and keep this whole recording as it is: cutting its beginning moves every
-time in it. A future version of Spoletta will read this time and show, for
-every line, the real time and the satellite's elevation and azimuth.
+time in it. Spoletta reads this time and shows, for every line, the real
+time and, with the satellite's orbital elements and your location (see
+[Time and pass geometry](#time-and-pass-geometry)), its elevation, azimuth
+and range.
 
 ## The application
 
@@ -99,10 +103,22 @@ with the full table of measures; click an image to open it.
 Click the spectrogram or the strip to see which image line that moment
 became (the image switches by itself); click the image to see where its line
 is in the audio (all the receptions of that line are highlighted). The mouse
-wheel zooms the spectrogram and the image; double-click the image to see it
+wheel zooms the spectrogram (Home shows it whole); the image is always shown
 whole. Keys: left/right = previous/next line in the audio, up/down = line
 above/below in the image, Shift = 10 lines, PgUp/PgDn = previous/next image,
 Home = whole view, M = mask of modified pixels (with cleanups).
+
+*Recording → Reception notes* (Ctrl+I) holds what you know about the
+recording: satellite, frequency, start time, location, station, conditions.
+The start time is picked with a calendar and a clock, in UTC or in your
+computer's local time (it is kept in UTC; the other zone is shown below it).
+With the start time, the location and the orbital elements (*Download from
+CelesTrak* or *Load from file*), the satellite's elevation is drawn under the
+line strip, every line shows where the satellite was, and *View → Pass
+geometry* (Ctrl+3) shows the pass on a sky plot, with each decoded line
+coloured by its quality, next to the SNR of every line against the
+elevation. *Recording → Station profiles* keeps your equipment and usual
+location, to pick them for each recording.
 
 *File → Save images* writes the images, their masks (with cleanups) and the
 report into a new folder inside the folder you choose. Cleanups are chosen in
@@ -127,6 +143,11 @@ spoletta bench --noise pass.wav:50-110 [--image test.png] [-o bench/]
 
 # The application, optionally opening a recording.
 spoletta gui [pass.wav] [--cleanup]
+
+# Reception notes of a recording (kept in pass.wav.spoletta.json), and
+# station profiles.
+spoletta notes pass.wav satellite=UMKA-1 station=Home --download-tle
+spoletta station Home locator=JN61fv antenna="QFH" radio="..."
 ```
 
 Options:
@@ -146,9 +167,42 @@ Options:
 - `--scale N`: pixel upscaling (e.g. 3 gives 960×720).
 - `--start-line N` (`decode` only): when the header is missing, the image line
   the recording starts at.
+- `--start TIME`, `--location LOC`, `--station NAME`, `--satellite NAME`,
+  `--tle FILE`, `--download-tle`, `--exact-location` (`decode` and
+  `analyze`): see [Time and pass geometry](#time-and-pass-geometry).
 
 Input files are only read. Nothing is ever overwritten: output files and
 folders must not exist yet. `analyze` and `combine` also write a `report.txt`.
+
+## Time and pass geometry
+
+**Start time.** Spoletta takes it, in this order, from `--start` (ISO 8601,
+e.g. `2026-12-15T20:28:07Z`; a time without its zone is refused), from the
+notes, from the file name (`…_20261215T202807Z.wav`, see
+[Recording a pass](#recording-a-pass); only times marked `Z`, i.e. UTC,
+count) or from the `bext` chunk of a Broadcast Wave file (which does not
+state the time zone: it is taken as UTC, and the report says so). Times are
+then shown in UTC everywhere.
+
+**Location.** A Maidenhead locator (`JN61fv`, accurate to a few km) or
+latitude, longitude and altitude, from `--location`, the notes or a station
+profile. It stays on your computer: reports and saved images carry only the
+4-character locator, unless you ask for the exact position
+(`--exact-location`, or *File → Include the exact location in saved files*).
+
+**Orbital elements.** From a TLE file (`--tle`; when it holds several sets,
+the one nearest to the recording's date is used) or downloaded from
+CelesTrak (`--download-tle`, *Download from CelesTrak*), which receives only
+the satellite's name or NORAD number. CelesTrak serves only current elements:
+for an old recording load elements from the day of the pass from a file
+(e.g. from Space-Track); elements more than 3 days away from the recording
+get a warning.
+
+With all three, the report gives the highest point of the pass and, for each
+transmission and image, the time, the elevation and azimuth range and the
+range in km; the saved images carry the notes, the time and the geometry in
+their metadata (PNG text, JPEG comment). Doppler is not corrected: on FM it
+does not shift the audio tones.
 
 ## Measuring the results
 

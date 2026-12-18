@@ -5,92 +5,30 @@ detail of the selected line, and an overview of all the images.
 Nothing here changes the decoding: it shows what 'analyze' does.
 """
 
-import os
-
 import matplotlib
 import numpy as np
 from matplotlib.colors import Normalize
 from matplotlib.ticker import FuncFormatter
-from scipy.signal import resample_poly, spectrogram
 
-from . import core
+from . import core, orbit
+from .result import SPEC_MAX_HZ, line_snr
 
-SPEC_MAX_HZ = 3000
 NOISE_SCALE = (0, 300)   # sync-pulse noise (Hz) mapped onto the colour scale
 LINE_CMAP = "RdYlGn_r"
 ZOOM_S = 8               # seconds shown around the line when moving with the keys
-
-
-def mmss(t, _pos=None):
-    return f"{int(t // 60)}:{t % 60:04.1f}" if t % 1 else f"{int(t // 60)}:{int(t % 60):02d}"
-
-
-def spectrum(fs, x):
-    d = max(1, fs // 11025)
-    xd = resample_poly(x, 1, d) if d > 1 else x
-    f, t, S = spectrogram(xd, fs / d, nperseg=512, noverlap=256)
-    keep = f <= SPEC_MAX_HZ
-    return f[keep], t, (10 * np.log10(S[keep] + 1e-12)).astype(np.float32)
-
-
-class PassResult:
-    """Everything decoded from one recording: what the view shows and what
-    'save' writes."""
-
-    def __init__(self, path, cleanup, noise_spec=None, progress=None):
-        self.path, self.cleanup = path, frozenset(cleanup)
-        self.title = os.path.basename(path)
-        fs, x, tx, recs = core.analyze_pass(path, self.cleanup, noise_spec, progress)
-        for r in recs:
-            core.log(r.describe())
-        self.groups = core.group(recs)
-        self.fs, self.x, self.tx, self.recs = fs, x, tx, recs
-        self.report = list(core.REPORT)     # what report.txt starts with when saved
-        self.images = []
-        for gi, g in enumerate(self.groups):
-            im, mask, st = core.build(g, self.cleanup)
-            stem, names = core.group_name(gi, g)
-            self.images.append(dict(im=np.asarray(im), mask=None if mask is None
-                                    else np.asarray(mask), stats=st, stem=stem))
-            core.log(f"Image {gi + 1}: {stem}: {core.stats_text(st)}")
-        self.spec = spectrum(fs, x)
-        # every decoded line: time in the file, image and row it became
-        gi_of = {id(s): gi for gi, g in enumerate(self.groups) for s in g}
-        L = []
-        for ri, r in enumerate(recs):
-            for s in r.segs:
-                g0 = gi_of.get(id(s), -1)
-                for k, t in enumerate(s["t"]):
-                    gi, y = g0, (s["base"] + k if g0 >= 0 else -1)
-                    if not 0 <= y < core.H:
-                        gi, y = -1, -1      # not placed, or outside the image
-                    L.append(((r.offset + t) / fs, gi, y, s["noise"][k], ri, int(t)))
-        L.sort()
-        self.lt = np.array([e[0] for e in L])
-        self.lg = np.array([e[1] for e in L], dtype=int)
-        self.ly = np.array([e[2] for e in L], dtype=int)
-        self.ln = np.array([e[3] for e in L])
-        self.lr = np.array([e[4] for e in L], dtype=int)
-        self.ls = np.array([e[5] for e in L], dtype=int)
-
-    def save(self, outdir, ext="png", scale=1):
-        """Write the images, masks and report into outdir (must not exist)."""
-        return core.save_results(self.recs, self.groups, outdir, self.cleanup, ext, scale)
-
-
-def line_snr(noise_hz):
-    return core.snr_db(noise_hz / core.HZ_PER_LEVEL)
 
 
 def metrics_html(res):
     """The measures of a decoded recording, as HTML tables."""
     cl = bool(res.cleanup)
     td = lambda v: f"<td align='right'>{v}</td>"   # noqa: E731
+    geo = res.has_geometry
     out = ["<style>td,th{padding:2px 8px} th{text-align:left}</style>",
+           context_html(res),
            "<b>Images</b><table><tr><th>#</th><th>from</th>"
            "<th>position</th><th>lines</th><th>good</th><th>SNR dB (median line)</th>"
            + ("<th>reconstructed</th><th>replaced</th><th>smoothing</th>" if cl else "")
-           + "</tr>"]
+           + ("<th>satellite</th>" if geo else "") + "</tr>"]
     for i, (g, d) in enumerate(zip(res.groups, res.images)):
         st = d["stats"]
         src = ", ".join(sorted({f"tx{res.recs.index(s['rec']) + 1}" for s in g}))
@@ -100,20 +38,23 @@ def metrics_html(res):
         if cl:
             row += [f"{100 * st['reconstructed']:.1f}%", f"{100 * st['replaced']:.1f}%",
                     f"{100 * st['smoothing']:.0f}%"]
+        if geo:
+            row.append(res.image_geometry(i))
         out.append("<tr>" + "".join(td(v) for v in row) + "</tr>")
     out.append("</table>")
     out.append("<br><b>Transmissions</b><table><tr><th>#</th><th>time</th><th>header</th>"
                "<th>lines</th><th>good</th><th>longest good stretch</th><th>noise /255</th>"
                "<th>SNR dB (good lines)</th><th>edge px</th><th>tone offset Hz</th>"
                "<th>clock ppm</th>"
-               + ("<th>noise / edge without cleanup</th>" if cl else "") + "</tr>")
+               + ("<th>noise / edge without cleanup</th>" if cl else "")
+               + ("<th>satellite</th>" if geo else "") + "</tr>")
     for k, (r, (p, q)) in enumerate(zip(res.recs, res.tx)):
         m, mp = r.metrics, r.metrics_plain
         total = sum(len(s["t"]) for s in r.segs)
         hdr = ("missing" if r.hdr is None else
                "VIS unreadable" if r.vis is None else
                "Robot36" if r.vis == core.VIS_ROBOT36 else f"VIS {r.vis}")
-        row = [f"tx{k + 1}", f"{mmss(p / res.fs)}&ndash;{mmss(q / res.fs)}", hdr, total]
+        row = [f"tx{k + 1}", res.span(p / res.fs, q / res.fs), hdr, total]
         if m:
             row += [f"{m['good']} ({100 * m['good'] / max(total, 1):.0f}%)",
                     core.longest_good_run(r.segs), f"{m['noise']:.1f}", f"{m['snr']:.1f}",
@@ -122,6 +63,8 @@ def metrics_html(res):
             row += ["&lt;10", "", "", "", "", "", f"{r.clock_ppm:+.0f}"]
         if cl:
             row.append(f"{mp['noise']:.1f} / {mp['edge']:.1f}" if mp else "")
+        if geo:
+            row.append(res.tx_geometry(k))
         out.append("<tr>" + "".join(td(v) for v in row) + "</tr>")
     out.append("</table><p style='color:gray'>Measured on the parts of every line whose "
                "value is known in advance (sync pulse at 1200 Hz, porch at 1500 Hz). "
@@ -139,6 +82,21 @@ def metrics_html(res):
                "<b>SNR of an image</b> is the median over all its lines, including the "
                "lost ones, with each line's noise combined over its receptions.</p>")
     return "".join(out)
+
+
+def context_html(res):
+    """Start time, location, orbital elements and why the geometry is missing."""
+    lines = res.ctx.lines(exact_location=True)
+    if res.ctx.notes.get("satellite"):
+        lines.insert(0, f"Satellite: {res.ctx.notes['satellite']}")
+    pk = res.peak()
+    if pk is not None:
+        lines.append(f"Highest point during the recording: {pk[1]:.0f}° at "
+                     f"{res.clock(pk[0])}")
+    if not res.has_geometry and not res.ctx.problems:
+        lines.append("Pass geometry: add the satellite, the location and its orbital "
+                     "elements in Recording &rarr; Reception notes")
+    return "<b>Reception</b><br>" + "<br>".join(lines) + "<br><br>"
 
 
 IMAGE_COLOURS = ["#1f9bd1", "#e6862e", "#3bb273", "#d64f6e", "#9b6bd3", "#c9a227",
@@ -170,6 +128,10 @@ def image_metrics_html(res, gi):
             ("Vertical position", "from the header" if st["from_header"]
              else "<b>estimated</b> (no header)"),
             ("Receptions combined", str(st["receptions"]))]
+    if res.image_time(gi):
+        rows.append(("Received", res.image_time(gi)))
+    if res.has_geometry:
+        rows.append(("Satellite", res.image_geometry(gi).replace(", ", "<br>")))
     if res.cleanup:
         rows += [("Cleanups", ", ".join(sorted(res.cleanup))),
                  ("Reconstructed pixels", f"{100 * st['reconstructed']:.1f}%"),
@@ -185,7 +147,9 @@ def image_metrics_html(res, gi):
         total = sum(len(s["t"]) for s in r.segs)
         hdr = ("missing" if r.hdr is None else "found, VIS unreadable" if r.vis is None
                else "Robot36" if r.vis == core.VIS_ROBOT36 else f"VIS {r.vis}")
-        tr = [("Time", f"{mmss(p / res.fs)} &ndash; {mmss(q / res.fs)}"), ("Header", hdr)]
+        tr = [("Time", res.span(p / res.fs, q / res.fs)), ("Header", hdr)]
+        if res.has_geometry:
+            tr.append(("Satellite", res.tx_geometry(k).replace(", ", "<br>")))
         if m:
             tr += [("Good lines", f"{m['good']} of {total}"),
                    ("Longest good stretch", f"{core.longest_good_run(r.segs)} lines"),
@@ -210,17 +174,11 @@ def image_metrics_html(res, gi):
     return "".join(out)
 
 
-def wheel_zoom(ax, ev, both=True, factor=1.25):
-    """Zoom an axes around the mouse with the scroll wheel."""
-    if ev.inaxes is not ax or ev.xdata is None:
-        return False
-    k = 1 / factor if ev.button == "up" else factor
+def wheel_zoom(ax, x, button, factor=1.25):
+    """Zoom the time axis around x with the scroll wheel."""
+    k = 1 / factor if button == "up" else factor
     x0, x1 = ax.get_xlim()
-    ax.set_xlim(ev.xdata + (x0 - ev.xdata) * k, ev.xdata + (x1 - ev.xdata) * k)
-    if both:
-        y0, y1 = ax.get_ylim()
-        ax.set_ylim(ev.ydata + (y0 - ev.ydata) * k, ev.ydata + (y1 - ev.ydata) * k)
-    return True
+    ax.set_xlim(x + (x0 - x) * k, x + (x1 - x) * k)
 
 
 class Workspace:
@@ -255,19 +213,22 @@ class Workspace:
         self.cids += [
             (self.ft, self.ft.canvas.mpl_connect("button_press_event", self.on_click_time)),
             (self.ft, self.ft.canvas.mpl_connect("scroll_event", self.on_scroll_time)),
-            (self.fi, self.fi.canvas.mpl_connect("button_press_event", self.on_click_image)),
-            (self.fi, self.fi.canvas.mpl_connect("scroll_event", self.on_scroll_image))]
+            (self.fi, self.fi.canvas.mpl_connect("button_press_event", self.on_click_image))]
         self.on_status("Click the spectrogram, the line strip or the image; the wheel "
-                       "zooms. Keys: left/right = line in the audio, up/down = line in "
+                       "zooms the spectrogram. Keys: left/right = line in the audio, up/down = line in "
                        "the image (Shift = 10), PgUp/PgDn = image, Home = whole view")
 
     def draw_timeline(self):
         fig, res = self.ft, self.res
         fig.clear()
         fig.set_layout_engine("constrained")
-        gs = fig.add_gridspec(2, 1, height_ratios=[4, 0.6])
+        geo = res.has_geometry
+        gs = fig.add_gridspec(3 if geo else 2, 1,
+                              height_ratios=[4, 0.6, 1.4] if geo else [4, 0.6])
         self.ax_spec = fig.add_subplot(gs[0])
         self.ax_q = fig.add_subplot(gs[1], sharex=self.ax_spec)
+        self.ax_el = fig.add_subplot(gs[2], sharex=self.ax_spec) if geo else None
+        self.time_axes = tuple(a for a in (self.ax_spec, self.ax_q, self.ax_el) if a)
         f, t, S = res.spec
         lo, hi = np.percentile(S, [5, 99.7])
         self.ax_spec.imshow(S, origin="lower", aspect="auto", cmap="magma", vmin=lo, vmax=hi,
@@ -276,7 +237,9 @@ class Workspace:
             self.ax_spec.axhline(hz, color="w", lw=0.4, alpha=0.35)
         self.ax_spec.set_ylabel("Hz")
         self.ax_spec.set_title("Whole recording: spectrogram and decoded lines (green = "
-                               "good, red = lost, grey = not in any image)",
+                               "good, red = lost, grey = not in any image)"
+                               + (", satellite elevation" if geo else "")
+                               + (" - times in UTC" if res.has_time else ""),
                                fontsize=9, loc="left")
         self.ax_spec.tick_params(labelbottom=False)
         self.tx_spans = []
@@ -292,7 +255,7 @@ class Workspace:
             txt = self.ax_spec.text(p / self.fs, SPEC_MAX_HZ * 0.9, label, color="w",
                                     va="top", fontsize=8, clip_on=True)
             self.tx_spans.append((gi, span, txt))
-        self.ax_spec.set_xlim(0, len(res.x) / self.fs)
+        self.ax_spec.set_xlim(0, res.duration)
         cm = matplotlib.colormaps[LINE_CMAP]
         nrm = Normalize(*NOISE_SCALE)
         placed = self.lg >= 0
@@ -300,7 +263,19 @@ class Workspace:
         self.ax_q.vlines(self.lt[~placed], 0, 1, colors="0.6", lw=0.8)
         self.ax_q.set_yticks([])
         self.ax_q.set_ylim(0, 1)
-        self.ax_q.xaxis.set_major_formatter(FuncFormatter(mmss))
+        last = self.ax_el or self.ax_q
+        if geo:
+            self.ax_q.tick_params(labelbottom=False)
+            tt, el = res.track[0], res.track[1]
+            self.ax_el.plot(tt, el, color="0.55", lw=0.8)
+            self.ax_el.scatter(self.lt[placed], res.lel[placed], s=3, lw=0,
+                               c=cm(nrm(self.ln[placed])))
+            self.ax_el.axhline(0, color="0.3", lw=0.6)
+            top = max(10.0, float(np.max(el)))
+            self.ax_el.set_ylim(max(-15.0, min(-2.0, float(np.min(el)))), top * 1.1)
+            self.ax_el.set_ylabel("elev. °", fontsize=8)
+            self.ax_el.tick_params(labelsize=7)
+        last.xaxis.set_major_formatter(FuncFormatter(lambda v, _p: res.clock(v)))
         self.highlight_tx()
 
     def highlight_tx(self):
@@ -360,8 +335,14 @@ class Workspace:
         noise = self.ln[i]
         quality = "good" if noise < core.GATE_HZ else "poor"
         where = f"line {self.ly[i]}" if self.lg[i] >= 0 else "not in any image"
-        ax.set_title(f"{where} at {mmss(self.lt[i])} (tx{self.lr[i] + 1}): sync noise "
-                     f"{noise:.0f} Hz, SNR {line_snr(noise):.0f} dB, {quality}",
+        sky = ""
+        if self.res.has_geometry:
+            sky = (f"\nsatellite at elevation {self.res.lel[i]:.0f}°, azimuth "
+                   f"{self.res.laz[i]:.0f}° ({orbit.compass(self.res.laz[i])}), "
+                   f"{self.res.lrng[i]:.0f} km")
+        ax.set_title(f"{where} at {self.res.clock(self.lt[i], frac=True)} "
+                     f"(tx{self.lr[i] + 1}): sync noise {noise:.0f} Hz, "
+                     f"SNR {line_snr(noise):.0f} dB, {quality}{sky}",
                      fontsize=8, loc="left")
 
     def redraw(self):
@@ -394,7 +375,7 @@ class Workspace:
         i, dt = self.sel, core.LINE
         same = np.flatnonzero((self.lg == self.lg[i]) & (self.ly == self.ly[i])) \
             if self.lg[i] >= 0 else np.array([i])
-        for ax in (self.ax_spec, self.ax_q):
+        for ax in self.time_axes:
             self.marks.append(ax.axvline(self.lt[i], color="c", lw=1))
             for j in same:
                 self.marks.append(ax.axvspan(self.lt[j], self.lt[j] + dt,
@@ -420,11 +401,11 @@ class Workspace:
                 w = ZOOM_S          # keyboard: zoom in so that moving one line shows
             if zoom or not lo <= t <= hi:
                 if not lo + w * 0.15 <= t <= lo + w * 0.85 or hi - lo != w:
-                    lo = min(max(0.0, t - w / 2), max(0.0, len(self.res.x) / self.fs - w))
+                    lo = min(max(0.0, t - w / 2), max(0.0, self.res.duration - w))
                     self.ax_spec.set_xlim(lo, lo + w)
         same = int(((self.lg == self.lg[i]) & (self.ly == self.ly[i])).sum()) - 1 \
             if self.lg[i] >= 0 else 0
-        self.on_status(f"{mmss(t)}: " + (
+        self.on_status(f"{self.res.clock(t, frac=True)}: " + (
             f"image {self.lg[i] + 1}, line {self.ly[i]}"
             + (f" (also received {same} more time(s), highlighted)" if same > 0 else "")
             if self.lg[i] >= 0 else "line not placed in any image"))
@@ -438,10 +419,7 @@ class Workspace:
             self.fi.canvas.draw_idle()
 
     def home(self):
-        self.ax_spec.set_xlim(0, len(self.res.x) / self.fs)
-        if self.img_art is not None:
-            self.ax_img.set_xlim(-0.5, core.W - 0.5)
-            self.ax_img.set_ylim(core.H - 0.5, -0.5)
+        self.ax_spec.set_xlim(0, self.res.duration)
         self.redraw()
 
     def disconnect(self):
@@ -462,21 +440,17 @@ class Workspace:
         return tb is not None and bool(getattr(tb, "mode", ""))
 
     def on_click_time(self, ev):
-        if self.tool_active(self.ft) or ev.inaxes not in (self.ax_spec, self.ax_q) \
-                or ev.xdata is None:
+        if self.tool_active(self.ft) or ev.inaxes not in self.time_axes or ev.xdata is None:
             return
         k = self.nearest_line(ev.xdata)
         if k is None:
-            self.on_status(f"{mmss(ev.xdata)}: no decoded line here")
+            self.on_status(f"{self.res.clock(ev.xdata)}: no decoded line here")
         else:
             self.select(k)
 
     def on_click_image(self, ev):
         if self.tool_active(self.fi) or ev.inaxes is not self.ax_img or ev.ydata is None \
                 or self.gi < 0:
-            return
-        if ev.dblclick:
-            self.home()
             return
         y = int(round(ev.ydata))
         cand = np.flatnonzero((self.lg == self.gi) & (self.ly == y))
@@ -486,15 +460,9 @@ class Workspace:
             self.select(int(cand[np.argmin(self.ln[cand])]), recentre=True)
 
     def on_scroll_time(self, ev):
-        if ev.inaxes in (self.ax_spec, self.ax_q) and ev.xdata is not None:
-            wheel_zoom(self.ax_spec, type("E", (), {"inaxes": self.ax_spec, "xdata": ev.xdata,
-                                                    "ydata": 0, "button": ev.button}),
-                       both=False)
+        if ev.inaxes in self.time_axes and ev.xdata is not None:
+            wheel_zoom(self.ax_spec, ev.xdata, ev.button)
             self.ft.canvas.draw_idle()
-
-    def on_scroll_image(self, ev):
-        if wheel_zoom(self.ax_img, ev):
-            self.fi.canvas.draw_idle()
 
     def first_line(self):
         if self.gi >= 0:
@@ -567,3 +535,68 @@ def draw_overview(res, fig, current=-1):
             sp.set_linewidth(3 if gi == current else 1)
         axes.append(ax)
     return axes
+
+
+def draw_geometry(res, fig):
+    """The pass seen from the station: a sky plot of the satellite's track
+    with every decoded line coloured by its quality, and the SNR of each line
+    against the elevation. Obstructions and the antenna's pattern show up as
+    directions where lines are lost."""
+    fig.clear()
+    fig.set_layout_engine("constrained")
+    if not res.has_geometry:
+        ax = fig.add_subplot()
+        why = "<br>".join(res.ctx.problems) or (
+            "the start time, the receiving location and the satellite's orbital elements "
+            "are needed")
+        ax.text(0.5, 0.5, "Pass geometry not available:\n" + why.replace("<br>", "\n")
+                + "\n\nAdd them in Recording → Reception notes.",
+                ha="center", va="center", wrap=True)
+        ax.set_axis_off()
+        return
+    cm = matplotlib.colormaps[LINE_CMAP]
+    nrm = Normalize(*NOISE_SCALE)
+    tt, el, az, _ = res.track
+    up = el > -1
+    gs = fig.add_gridspec(1, 2, width_ratios=[1, 1.25])
+    sky = fig.add_subplot(gs[0], projection="polar")
+    sky.set_theta_zero_location("N")
+    sky.set_theta_direction(-1)
+    sky.set_rlim(0, 90)
+    sky.set_rticks([0, 30, 60, 90], labels=["90°", "60°", "30°", "0°"], fontsize=7)
+    sky.set_thetagrids(range(0, 360, 45), ["N", "NE", "E", "SE", "S", "SW", "W", "NW"])
+    th = np.radians(az)
+    sky.plot(np.where(up, th, np.nan), 90 - el, color="0.6", lw=1)
+    k = np.flatnonzero(up)
+    if len(k):
+        for j, lab in ((k[0], "start"), (k[-1], "end")):
+            sky.annotate(f"{lab} {res.clock(tt[j])}", (th[j], 90 - el[j]), fontsize=7,
+                         color="0.35", xytext=(4, 4), textcoords="offset points")
+    order = np.argsort(-res.ln)       # good lines drawn last, on top
+    sky.scatter(np.radians(res.laz[order]), 90 - res.lel[order], s=6, lw=0,
+                c=cm(nrm(res.ln[order])))
+    sky.set_title("Sky seen from the station (centre = overhead)\n"
+                  "decoded lines: green = good, red = lost", fontsize=9)
+    ax = fig.add_subplot(gs[1])
+    snr = np.array([line_snr(n) for n in res.ln])
+    for gi in sorted(set(res.lg.tolist())):
+        m = res.lg == gi
+        ax.scatter(res.lel[m], snr[m], s=5, lw=0, color=image_colour(gi),
+                   label=f"image {gi + 1}" if gi >= 0 else "not in any image")
+    bins = np.arange(0, 95, 5)
+    mid, med = [], []
+    for a, b in zip(bins[:-1], bins[1:]):
+        m = (res.lel >= a) & (res.lel < b)
+        if m.sum() >= 5:
+            mid.append((a + b) / 2)
+            med.append(np.median(snr[m]))
+    if mid:
+        ax.plot(mid, med, color="k", lw=1.2, marker="o", ms=4, label="median per 5°")
+    ax.axhline(line_snr(core.GATE_HZ), color="0.5", ls="--", lw=0.8)
+    ax.text(ax.get_xlim()[0], line_snr(core.GATE_HZ), " good above", fontsize=7,
+            color="0.4", va="bottom")
+    ax.set_xlabel("satellite elevation (°)")
+    ax.set_ylabel("line SNR (dB)")
+    ax.set_title("SNR of every decoded line against the elevation", fontsize=9, loc="left")
+    ax.legend(fontsize=7, loc="lower right", markerscale=2)
+    ax.grid(alpha=0.3)

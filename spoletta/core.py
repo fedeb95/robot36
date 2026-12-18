@@ -8,12 +8,15 @@ effect is measured and reported.
 import os
 import subprocess
 import sys
+import warnings
 
 import numpy as np
 from PIL import Image
 from scipy.io import wavfile
 from scipy.ndimage import gaussian_filter, median_filter
 from scipy.signal import butter, hilbert, istft, sosfiltfilt, stft
+
+from . import __version__
 
 
 # --- Robot36 -----------------------------------------------------------------
@@ -63,7 +66,12 @@ def read_audio(path):
     x = fs = None
     if path.lower().endswith(".wav"):
         try:
-            fs, x = wavfile.read(path)
+            with warnings.catch_warnings():   # bext, LIST...: chunks that are not audio
+                warnings.simplefilter("ignore", wavfile.WavFileWarning)
+                try:      # mapped, not copied: only the float copy below takes memory
+                    fs, x = wavfile.read(path, mmap=True)
+                except ValueError:
+                    fs, x = wavfile.read(path)
         except Exception:
             x = None
     if x is None:
@@ -81,9 +89,10 @@ def read_audio(path):
         except (OSError, subprocess.CalledProcessError):
             raise RuntimeError(f"cannot read {path}: unsupported audio format")
         x = np.frombuffer(raw, np.int16)
-    x = x.astype(np.float32)
     if x.ndim > 1:
-        x = x.mean(axis=1)
+        x = x.mean(axis=1, dtype=np.float32)
+    if isinstance(x, np.memmap) or x.dtype != np.float32:
+        x = np.array(x, dtype=np.float32)   # a copy: the file is no longer mapped
     x /= (np.max(np.abs(x)) or 1)
     return fs, x
 
@@ -116,15 +125,22 @@ def demodulate(fs, x, clicks=False, band=None):
     were reconstructed (all False unless the 'clicks' cleanup is on).
 
     The plain path is band-pass filter, FM demodulation and low-pass filter:
-    linear filtering, no sample is replaced."""
+    linear filtering, no sample is replaced.
+
+    The whole input is demodulated at once: in blocks, the phase in the
+    noise-only stretches (where it is undefined) comes out differently and
+    the decoded images change."""
     a = hilbert(sosfiltfilt(butter(6, band or BAND, "band", fs=fs, output="sos"), x))
-    f = np.diff(np.unwrap(np.angle(a))) * fs / (2 * np.pi)
+    env = np.abs(a) if clicks else None
+    ph = np.angle(a)
+    del a                   # the analytic signal is the largest array: let it go early
+    f = np.diff(np.unwrap(ph)) * fs / (2 * np.pi)
+    del ph
     f = np.append(f, f[-1]).astype(np.float32)
     bad = np.zeros(len(f), bool)
     if clicks:
         # click: the envelope collapses AND the frequency jumps out of band
         # (either one alone also fires on real sharp edges, e.g. white text)
-        env = np.abs(a)
         k = round(0.02 * fs)
         loc = median_filter(env[::8], size=max(3, k // 8), mode="nearest")
         loc = np.interp(np.arange(len(env)), np.arange(0, len(env), 8), loc)
@@ -148,11 +164,13 @@ def demodulate(fs, x, clicks=False, band=None):
 def sync_candidates(fs, f):
     n, g = round(SYNC * fs), round(0.003 * fs)
     low = np.concatenate([[0], np.cumsum(f < 1350)]).astype(np.float32)
-    i = np.arange(g, len(f) - n - g)
-    inside = (low[i + n] - low[i]) / n
-    around = ((low[i] - low[i - g]) + (low[i + n + g] - low[i + n])) / (2 * g)
-    score = np.zeros(len(f), np.float32)
-    score[i] = inside - around
+    # for every i in g .. len(f)-n-g-1; slices, not index arrays (memory)
+    L = len(f)
+    inside = (low[g + n:L - g] - low[g:L - n - g]) / n
+    around = ((low[g:L - n - g] - low[:L - n - 2 * g])
+              + (low[2 * g + n:L] - low[g + n:L - g])) / (2 * g)
+    score = np.zeros(L, np.float32)
+    score[g:L - n - g] = inside - around
     cand, taken, sep = [], np.zeros(len(f), bool), round(0.1 * fs)
     for k in np.argsort(score)[::-1]:
         if score[k] < 0.6:
@@ -277,13 +295,20 @@ def header(fs, f):
 
 
 # --- line extraction ---------------------------------------------------------
-def scan(fs, f, start, dur):
-    """Mean of f over each of the W pixel windows of a scan."""
+def prefix_sum(f):
+    """Cumulative sum of f with a leading 0, for scan(): computed once per
+    signal, not once per line (that was most of the decoding time)."""
+    return np.concatenate([[0.0], np.cumsum(f, dtype=np.float64)])
+
+
+def scan(fs, cs, start, dur):
+    """Mean of a signal over each of the W pixel windows of a scan; cs is the
+    signal's prefix_sum."""
+    n = len(cs) - 1
     edges = np.round(start + np.linspace(0, dur * fs, W + 1)).astype(np.int64)
-    edges = np.clip(edges, 0, len(f) - 1)
+    edges = np.clip(edges, 0, n - 1)
     a, b = edges[:-1], np.maximum(edges[1:], edges[:-1] + 1)
-    cs = np.concatenate([[0.0], np.cumsum(f, dtype=np.float64)])
-    b = np.minimum(b, len(f))
+    b = np.minimum(b, n)
     return (cs[b] - cs[a]) / np.maximum(b - a, 1)
 
 
@@ -376,14 +401,16 @@ class Recording:
         self.clock_ppm = (T / (LINE * fs) - 1) * 1e6
         sc = T / (LINE * fs)
         # lines: per segment, Y, C, separator, noise, reconstructed fraction
+        cs_f = prefix_sum(f)
+        cs_rep = prefix_sum(rep) if rep.any() else None    # None: nothing reconstructed
         for s in self.segs:
             rows = []
             for m in range(s["m0"], s["m1"] + 1):
                 t = s["t0"] + m * T
                 ys = t + (SYNC + PORCH) * fs * sc
-                y = to_lum(scan(fs, f, ys, YSCAN * sc))
-                rr = scan(fs, rep, ys, YSCAN * sc)
-                c = to_lum(scan(fs, f, t + (SYNC + PORCH + YSCAN + SEP + SEPP) * fs * sc,
+                y = to_lum(scan(fs, cs_f, ys, YSCAN * sc))
+                rr = scan(fs, cs_rep, ys, YSCAN * sc) if cs_rep is not None else np.zeros(W)
+                c = to_lum(scan(fs, cs_f, t + (SYNC + PORCH + YSCAN + SEP + SEPP) * fs * sc,
                                 CSCAN * sc))
                 a = int(t + (SYNC + PORCH + YSCAN) * fs * sc + 0.0005 * fs)
                 sepf = float(np.median(f[a:a + round(0.0035 * fs)]))
@@ -688,10 +715,23 @@ def mask_path(path):
     return os.path.splitext(path)[0] + "_mask.png"
 
 
-def save(im, path, scale=1, mask=None):
+def save(im, path, scale=1, mask=None, info=None):
+    """Save the image (and its mask). info: text lines stored in the file
+    (PNG text chunks, JPEG comment), so an image carries its context."""
     def up(i):
         return i.resize((i.width * scale, i.height * scale), Image.NEAREST) if scale > 1 else i
-    kw = {"quality": 95} if path.lower().endswith((".jpg", ".jpeg")) else {}
+    text = "\n".join(info) if info else ""
+    if path.lower().endswith((".jpg", ".jpeg")):
+        kw = {"quality": 95}
+        if text:
+            kw["comment"] = text.encode("utf-8")
+    else:
+        from PIL.PngImagePlugin import PngInfo
+        meta = PngInfo()
+        meta.add_text("Software", f"spoletta {__version__}")
+        if text:
+            meta.add_itxt("Description", text)
+        kw = {"pnginfo": meta}
     up(im).save(path, **kw)
     if mask is not None:
         up(mask).save(mask_path(path))
@@ -844,9 +884,12 @@ def combine(recs, outdir, cleanup, ext, scale):
     save_results(recs, groups, outdir, cleanup, ext, scale)
 
 
-def save_results(recs, groups, outdir, cleanup, ext="png", scale=1):
+def save_results(recs, groups, outdir, cleanup, ext="png", scale=1, info=None):
     """Save the images (and masks, with cleanups) and report.txt into outdir,
-    which must not exist yet. Returns the paths of the images written."""
+    which must not exist yet. Returns the paths of the images written.
+    info(gi) -> text lines stored inside image gi (None for the per-recording
+    images)."""
+    info = info or (lambda gi: None)
     os.makedirs(outdir)
     written = []
     multi = any(len({id(s["rec"]) for s in g}) > 1 for g in groups)
@@ -855,13 +898,13 @@ def save_results(recs, groups, outdir, cleanup, ext="png", scale=1):
         if placed:
             im, mask, _ = build(placed, cleanup)
             path = os.path.join(outdir, f"{r.name}_decoded.{ext}")
-            save(im, path, scale, mask)
+            save(im, path, scale, mask, info(None))
             written.append(path)
     for gi, g in enumerate(groups):
         stem, names = group_name(gi, g)
         fn = f"{stem}.{ext}"
         im, mask, st = build(g, cleanup)
-        save(im, os.path.join(outdir, fn), scale, mask)
+        save(im, os.path.join(outdir, fn), scale, mask, info(gi))
         written.append(os.path.join(outdir, fn))
         log(f"Image {gi + 1}: from {', '.join(names)} -> {fn}: {stats_text(st)}")
     log(f"Results in {outdir}" + (" (each image has a _mask.png of modified pixels)"
@@ -883,19 +926,31 @@ def find_transmissions(fs, x):
         segs_, T = segments(fs, cand, T, len(f))
         for g in segs_:
             if g["n_sync"] >= 15:
-                spans.append([c0 + g["t0"] + g["m0"] * T, c0 + g["t0"] + g["m1"] * T, c0])
+                spans.append([c0 + g["t0"] + g["m0"] * T, c0 + g["t0"] + g["m1"] * T, c0,
+                              c0 + g["last"]])
     spans.sort()
     merged = []
-    for a, b, c0 in spans:   # merge nearby stretches (same transmission)...
+    for a, b, c0, last in spans:   # merge nearby stretches (same transmission)...
         # ...but not two stretches of the same chunk: there the sync pulses
         # changed phase, so a new transmission started
         if merged and a < merged[-1][1] + 10 * fs and c0 not in merged[-1][2]:
             merged[-1][1] = max(merged[-1][1], b)
             merged[-1][2].add(c0)
+            merged[-1][3] = max(merged[-1][3], last)
         else:
-            merged.append([a, b, {c0}])
-    # margin: 3 s before (header), 1 s after
-    return [(max(0, int(a - 3 * fs)), min(len(x), int(b + 1 * fs))) for a, b, _ in merged]
+            merged.append([a, b, {c0}, last])
+    # margin: 3 s before (header), 1 s after. When the signal fades the sync
+    # pulses are lost before the picture: keep up to one image after the last
+    # pulse found (the lines are decoded at the measured clock), but never
+    # into the next transmission
+    out = []
+    for k, (a, b, _, last) in enumerate(merged):
+        p = max(0, int(a - 3 * fs))
+        q = max(b + 1 * fs, last + (H * LINE + 1) * fs)
+        if k + 1 < len(merged):
+            q = min(q, max(b + 1 * fs, merged[k + 1][0] - 3 * fs))
+        out.append((p, min(len(x), int(q))))
+    return out
 
 
 def quiet_profile(fs, x, tx):
