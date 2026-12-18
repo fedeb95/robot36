@@ -17,6 +17,14 @@ nothing is repaired, interpolated or smoothed, and a line that was not
 received stays black. Cleanups are opt-in, and the program measures and
 reports what they do.
 
+![Spoletta with a whole pass of UMKA-1: the spectrogram of the recording with
+the satellite's elevation, the three images found, the measures of image 3
+and the demodulated frequency of one line](https://raw.githubusercontent.com/fedeb95/spoletta/main/docs/images/main.jpg)
+
+*A pass of UMKA-1 (RS40S), received on 15 December 2026: three
+transmissions, three images. The start of the recording is estimated, so the
+satellite positions are approximate.*
+
 ## Install
 
 ### Desktop application
@@ -100,6 +108,9 @@ image is needed.
 *View → Overview of all images* (Ctrl+2) shows all the images side by side
 with the full table of measures; click an image to open it.
 
+![The overview: the three images side by side and the reception
+report](https://raw.githubusercontent.com/fedeb95/spoletta/main/docs/images/overview.jpg)
+
 Click the spectrogram or the strip to see which image line that moment
 became (the image switches by itself); click the image to see where its line
 is in the audio (all the receptions of that line are highlighted). The mouse
@@ -107,6 +118,9 @@ wheel zooms the spectrogram (Home shows it whole); the image is always shown
 whole. Keys: left/right = previous/next line in the audio, up/down = line
 above/below in the image, Shift = 10 lines, PgUp/PgDn = previous/next image,
 Home = whole view, M = mask of modified pixels (with cleanups).
+
+![Moving down image 3 with the arrow keys: the selected line in the image,
+its place in the audio and its demodulated frequency](https://raw.githubusercontent.com/fedeb95/spoletta/main/docs/images/navigate.gif)
 
 *Recording → Reception notes* (Ctrl+I) holds what you know about the
 recording: satellite, frequency, start time, location, station, conditions.
@@ -119,6 +133,14 @@ geometry* (Ctrl+3) shows the pass on a sky plot, with each decoded line
 coloured by its quality, next to the SNR of every line against the
 elevation. *Recording → Station profiles* keeps your equipment and usual
 location, to pick them for each recording.
+
+![The pass geometry: the pass on a sky plot with every decoded line coloured
+by its quality, and the SNR of every line against the satellite's
+elevation](https://raw.githubusercontent.com/fedeb95/spoletta/main/docs/images/geometry.png)
+
+In this pass the first two transmissions came while the satellite was low in
+the south; the third, by far the cleanest, while it was 30–40° high in the
+north-west.
 
 *File → Save images* writes the images, their masks (with cleanups) and the
 report into a new folder inside the folder you choose. Cleanups are chosen in
@@ -183,6 +205,10 @@ notes, from the file name (`…_20261215T202807Z.wav`, see
 count) or from the `bext` chunk of a Broadcast Wave file (which does not
 state the time zone: it is taken as UTC, and the report says so). Times are
 then shown in UTC everywhere.
+
+<img src="https://raw.githubusercontent.com/fedeb95/spoletta/main/docs/images/notes.png" width="480" alt="The reception notes: the
+start of the recording picked with a calendar and a clock, in UTC or local
+time">
 
 **Location.** A Maidenhead locator (`JN61fv`, accurate to a few km) or
 latitude, longitude and altitude, from `--location`, the notes or a station

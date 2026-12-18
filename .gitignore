@@ -15,5 +15,7 @@ venv/
 
 # keep the application icon
 !spoletta/icon.png
+# and the screenshots of the README
+!docs/images/*
 AppDir/
 out/
