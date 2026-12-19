@@ -68,6 +68,8 @@ def cmd_decode(a):
     noise_needed(cl, a.noise)
     check_new(a.output, with_mask=bool(cl))
     r = load(a.file, cl, parse_noise(a.noise) if a.noise else None)
+    if not r.segs:
+        raise RuntimeError(f"no Robot36 lines found in {a.file}")
     if r.hdr is None and a.start_line is not None:
         r.segs[0]["base"] = a.start_line
     r.chain_unplaced()

@@ -29,6 +29,7 @@ PIXEL_S = YSCAN / W       # duration of one luminance pixel
 GATE_HZ = 150     # sync-pulse noise (Hz) below which a line is reliable
 MIN_CORR = 0.50   # minimum similarity to call it "same image/position"
 MIN_LINES = 40    # good lines in common needed to compare
+MIN_KEEP = 10     # good lines for a segment of its own (weak, position estimated)
 MIN_GAP = 0.10    # how far the peak must exceed the typical similarity
 MIN_SHARP = 0.05  # how far the peak exceeds offsets 4-10 lines away (narrow peak)
 MAX_LINES_BEFORE_HEADER = 10  # good lines allowed before a header (noise lining up)
@@ -843,9 +844,10 @@ def group(recs):
                     f"(similarity {best[0]:.2f}, margin {best[4]:.2f}, peak {best[5]:.2f}, "
                     f"over {best[2]} lines)")
     for r, s in pending:
-        if (s["noise"] < GATE_HZ).sum() >= MIN_LINES:
+        good = int((s["noise"] < GATE_HZ).sum())
+        if good >= MIN_KEEP:
             pos = s.get("pos")
-            if pos and pos[0] >= 0.4 and pos[3] >= MIN_GAP:
+            if good >= MIN_LINES and pos and pos[0] >= 0.4 and pos[3] >= MIN_GAP:
                 s["base"] = pos[1]
                 how = ("from the overlay shared with the other images "
                        f"(similarity {pos[0]:.2f})")
@@ -856,12 +858,18 @@ def group(recs):
                 s["base"] = b0
             s["rec"] = r
             groups.append([s])
-            log(f"{r.name} segment {r.segs.index(s)}: different image from the others "
-                f"(no sharp similarity peak); vertical position estimated {how}: "
-                f"first line {s['base']}")
+            if good >= MIN_LINES:
+                log(f"{r.name} segment {r.segs.index(s)}: different image from the others "
+                    f"(no sharp similarity peak); vertical position estimated {how}: "
+                    f"first line {s['base']}")
+            else:
+                s["weak"] = True
+                log(f"{r.name} segment {r.segs.index(s)}: weak, only {good} good lines "
+                    f"(too few to compare with the other images): kept as an image of its "
+                    f"own; vertical position estimated {how}: first line {s['base']}")
             continue
-        log(f"{r.name} segment {r.segs.index(s)}: no reliable match (needs a header "
-            f"or {MIN_LINES} good lines in common with a sharp peak): skipped")
+        log(f"{r.name} segment {r.segs.index(s)}: only {good} good lines (fewer than "
+            f"{MIN_KEEP}): skipped")
     return groups
 
 

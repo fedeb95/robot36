@@ -67,7 +67,8 @@ sound card* (Ctrl+R) in the application, or on the command line:
 
 ```
 spoletta record -o recordings/ --satellite UMKA-1 --station Home --duration 15m
-spoletta record --list-devices      # the inputs, and their numbers for --device
+spoletta record --list-devices      # the sound cards, and their numbers for --device
+spoletta record -o recordings/ --device M-Track --input 2   # the radio on the right input
 spoletta record --status            # what the recorder is doing
 spoletta record --stop
 ```
@@ -103,6 +104,10 @@ Not losing audio comes first:
 - The window shows the level (and clipped samples: lower the volume), the
   losses, the free space, whether the computer clock is synchronised, and a
   scrolling spectrogram of the last minute.
+- Choose the input the radio is plugged into (*Input* in the window,
+  `--input` on the command line; on a stereo input 1 is left, 2 is right).
+  An input that records silence is reported after a few seconds: the radio
+  is probably on the other one.
 
 Keep the whole recording as it is: cutting its beginning moves every time in
 it. On Linux, recording needs PortAudio (`libportaudio2`, already in most

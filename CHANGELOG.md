@@ -2,6 +2,16 @@
 
 ## 0.5.0 (unreleased)
 
+- **Weak transmissions without a header** are no longer left out: with too
+  few good lines to compare with the other images (from 10 good lines) they
+  become an image of their own, with the vertical position estimated and
+  said so in the report.
+- Recording: choose the sound card input (`--input`, *Input* in the window;
+  on a stereo input 1 is left, 2 is right). An input that records silence
+  (nothing plugged in) is reported in the window, the status and the notes.
+  The scrolling spectrogram mixes the recorded channels, as the decoder does.
+- `spoletta decode` on a file with sync-like pulses but no Robot36 line says
+  so instead of failing.
 - **Recording from the sound card**: `spoletta record` and *Recording →
   Record from the sound card* (Ctrl+R). The recorder is a process of its own,
   so closing or crashing the window never stops it; the window can be opened

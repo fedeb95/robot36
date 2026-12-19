@@ -192,3 +192,22 @@ def test_stop_from_another_process(tmp_path, spawn_fake):
     assert st["finished"] and st["reason"] == "stopped" and not record.is_running()
     assert sf.info(st["files"][0]).frames / 48000 == pytest.approx(st["seconds"], abs=0.1)
     assert not os.path.exists(record.stop_path())
+
+
+def test_input_choice_and_silent_input(tmp_path):
+    """The radio on the second input of a stereo sound card: recording input 1
+    warns that it is silent; recording input 2 gets the signal."""
+    spec = {"speed": 40, "silent": [0]}
+    rec, _ = run(tmp_path / "a", spec, duration=8)
+    assert rec.silent == [0]
+    st = rec.status()
+    assert st["silent"] == [1] and "input 1 records silence" in st["warning"]
+    assert "input 1 records silence" in notes.load_notes(rec.files[0]["path"])["recording"]
+    card = FakeCard(48000, 1, spec, first=1)
+    rec = Recorder(str(tmp_path / "b"), "T", fs=48000, duration=8, card=card, first=1)
+    rec.run()
+    assert rec.silent == [] and rec.status()["inputs"] == "input 2"
+    x, _ = sf.read(rec.files[0]["path"], dtype="int16")
+    assert x.ndim == 1 and np.abs(x).max() > 7000
+    assert "from fake sound card (tests), input 2," in notes.load_notes(
+        rec.files[0]["path"])["recording"]

@@ -57,8 +57,9 @@ class TailSpectrogram:
             raw = fh.read(new * frame)
         n = len(raw) // frame
         self.pos += n * frame
-        x = np.frombuffer(raw[:n * frame], np.int16).reshape(-1, self.channels)[:, 0]
-        x = np.concatenate([self.rest, x.astype(np.float32) / 32768])
+        x = np.frombuffer(raw[:n * frame], np.int16).reshape(-1, self.channels)
+        x = x.mean(axis=1, dtype=np.float32) / 32768     # as the decoder reads it
+        x = np.concatenate([self.rest, x])
         k = max(0, (len(x) - self.nfft) // self.hop + 1)
         if k == 0:
             self.rest = x
@@ -92,8 +93,10 @@ class RecorderWindow(QtWidgets.QWidget):
         self.device = QtWidgets.QComboBox()
         self.rate = QtWidgets.QComboBox()
         self.rate.setEditable(True)
-        self.channels = QtWidgets.QSpinBox(minimum=1, maximum=2)
-        self.channels.setValue(int(self.settings.value("rec_channels", 1)))
+        self.input = QtWidgets.QComboBox()
+        self.input.setToolTip("The input the radio is plugged into. On a stereo input, "
+                              "1 is left and 2 is right; an input with nothing plugged in "
+                              "records silence (Spoletta warns about it).")
         dev_row = QtWidgets.QHBoxLayout()
         dev_row.addWidget(self.device, 1)
         refresh = QtWidgets.QPushButton("Refresh")
@@ -102,8 +105,8 @@ class RecorderWindow(QtWidgets.QWidget):
         form.addRow("Sound card input", dev_row)
         rate_row = QtWidgets.QHBoxLayout()
         rate_row.addWidget(self.rate)
-        rate_row.addWidget(QtWidgets.QLabel("Hz    channels"))
-        rate_row.addWidget(self.channels)
+        rate_row.addWidget(QtWidgets.QLabel("Hz    input"))
+        rate_row.addWidget(self.input)
         rate_row.addStretch(1)
         form.addRow("Sample rate", rate_row)
         self.satellite = QtWidgets.QLineEdit(self.settings.value("rec_satellite", "", str))
@@ -132,7 +135,7 @@ class RecorderWindow(QtWidgets.QWidget):
         self.duration = QtWidgets.QLineEdit(self.settings.value("rec_duration", "", str))
         self.duration.setPlaceholderText("empty: until Stop; or e.g. 15m, 1h")
         form.addRow("Stop after", self.duration)
-        self.inputs = [self.device, self.rate, self.channels, self.satellite, self.frequency,
+        self.inputs = [self.device, self.rate, self.input, self.satellite, self.frequency,
                        self.station, self.folder, browse, refresh, self.duration]
 
         self.start_btn = QtWidgets.QPushButton("● Start recording")
@@ -205,7 +208,20 @@ class RecorderWindow(QtWidgets.QWidget):
         rates = [d[1]] + [r for r in (44100, 48000) if r != d[1]]
         for r in rates:
             self.rate.addItem(str(r))
-        self.channels.setMaximum(max(1, min(2, d[2])))
+        self.input.clear()
+        n = d[2]
+        if n == 1:
+            self.input.addItem("1", (0, 1))
+        else:
+            self.input.addItem("1 (left)", (0, 1))
+            self.input.addItem("2 (right)", (1, 1))
+            for k in range(2, min(n, 8)):
+                self.input.addItem(str(k + 1), (k, 1))
+            self.input.addItem("1 and 2 (both)", (0, 2))
+        saved = self.settings.value("rec_input", "0,1", str)
+        for i in range(self.input.count()):
+            if ",".join(map(str, self.input.itemData(i))) == saved:
+                self.input.setCurrentIndex(i)
 
     def choose_folder(self):
         p = QtWidgets.QFileDialog.getExistingDirectory(self, "Folder for the recordings",
@@ -234,8 +250,9 @@ class RecorderWindow(QtWidgets.QWidget):
             except SystemExit as e:
                 QtWidgets.QMessageBox.warning(self, "Spoletta", str(e))
                 return
+        first, nch = self.input.currentData() or (0, 1)
         args = ["-o", folder, "--device", d[0], "--rate", str(rate),
-                "--channels", str(self.channels.value())]
+                "--input", str(first + 1), "--channels", str(nch)]
         for flag, w in (("--satellite", self.satellite), ("--frequency", self.frequency)):
             if w.text().strip():
                 args += [flag, w.text().strip()]
@@ -243,7 +260,7 @@ class RecorderWindow(QtWidgets.QWidget):
             args += ["--station", self.station.currentData()]
         if dur:
             args += ["--duration", dur]
-        for k, v in (("rec_device", d[0]), ("rec_channels", self.channels.value()),
+        for k, v in (("rec_device", d[0]), ("rec_input", f"{first},{nch}"),
                      ("rec_satellite", self.satellite.text()), ("rec_folder", folder),
                      ("rec_frequency", self.frequency.text()), ("rec_duration", dur),
                      ("rec_station", self.station.currentData())):
@@ -308,7 +325,7 @@ class RecorderWindow(QtWidgets.QWidget):
         state = st.get("state", "")
         if running:
             lines.append(f"<b>{state.capitalize()}</b> for {hms(st.get('seconds'))} from "
-                         f"{st.get('device')} ({st.get('fs')} Hz)")
+                         f"{st.get('device')} ({st.get('inputs', '')}, {st.get('fs')} Hz)")
         else:
             lines.append(f"<b>Last recording: {state}</b>, {hms(st.get('seconds'))}"
                          + (f" ({st['reason']})" if st.get("reason") else ""))

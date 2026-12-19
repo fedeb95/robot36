@@ -151,3 +151,41 @@ def test_fading_transmission_is_kept_to_the_end():
     assert len(tx) == 1
     p, q = tx[0]
     assert p <= start and q >= start + len(clean)
+
+
+def test_weak_segment_without_header_is_kept():
+    """A weak header-less transmission (too few good lines to compare with
+    other images) still becomes an image, with its position estimated and
+    said so; only a segment with almost no good line is left out."""
+    def seg(good):
+        n = 300
+        noise = np.full(n, 500.0)
+        noise[100:100 + good] = 50.0
+        return dict(Y=np.zeros((n, core.W)), C=np.zeros((n, core.W)), noise=noise,
+                    par0=None, t=np.arange(n) * core.LINE * FS, base=None)
+
+    class Rec:
+        def __init__(self, name, segs):
+            self.name, self.segs = name, segs
+    core.reset_report()
+    weak, empty = seg(core.MIN_KEEP + 5), seg(core.MIN_KEEP - 5)
+    groups = core.group([Rec("weak", [weak]), Rec("empty", [empty])])
+    assert groups == [[weak]] and weak.get("weak") and weak["base"] is not None
+    report = "\n".join(core.REPORT)
+    assert "weak, only 15 good lines" in report and "vertical position estimated" in report
+    assert "empty segment 0: only 5 good lines" in report and empty["base"] is None
+
+
+def test_decode_without_robot36_says_so(tmp_path):
+    # sync-like pulses at random times: they pass the first check, but no
+    # line period runs through them, so there is no Robot36 line
+    rng = np.random.default_rng(3)
+    f = np.full(20 * FS, 1500.0)
+    t = 0.5
+    while t < 19.5:
+        f[int(t * FS):int((t + 0.009) * FS)] = 1200
+        t += rng.uniform(0.11, 0.37)
+    x = np.sin(2 * np.pi * np.cumsum(f) / FS)
+    path = write_wav(tmp_path / "pulses.wav", 0.8 * x)
+    with pytest.raises(SystemExit, match="Robot36"):
+        cli.main(["decode", path, "-o", str(tmp_path / "x.png"), "--start-line", "0"])

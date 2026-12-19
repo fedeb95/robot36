@@ -48,6 +48,8 @@ SYNC_EVERY = 2.0           # s between header updates and fsync
 STATUS_EVERY = 0.25        # s between status file writes
 DEVICE_SILENT = 3.0        # s without audio before the sound card is taken as lost
 RETRY_EVERY = 2.0          # s between attempts to open a lost sound card again
+SILENT_PEAK = 32           # an input whose peak stays below this (-60 dBFS) is silent
+SILENT_AFTER = 5.0         # s of audio before saying so
 WARN_FREE = 1 << 30        # warn below 1 GiB free
 STOP_FREE = 200 << 20      # close the file below 200 MiB free
 MAX_DATA = 0xFFFFFFFF - (1 << 20)   # a RIFF size holds 4 GiB: then a new file
@@ -289,8 +291,8 @@ def input_devices():
 class SoundCard:
     """The sound card through PortAudio (sounddevice)."""
 
-    def __init__(self, device, fs, channels):
-        self.device, self.fs, self.channels = device, fs, channels
+    def __init__(self, device, fs, channels, first=0):
+        self.device, self.fs, self.channels, self.first = device, fs, channels, first
         self.stream = None
 
     def describe(self):
@@ -305,11 +307,13 @@ class SoundCard:
         sd._terminate()            # see sound cards plugged in since the start
         sd._initialize()
 
+        a, b = self.first, self.first + self.channels
+
         def cb(indata, frames, t, status):
-            callback(indata, frames, t.inputBufferAdcTime, t.currentTime,
+            callback(indata[:, a:b], frames, t.inputBufferAdcTime, t.currentTime,
                      bool(status.input_overflow))
         self.stream = sd.InputStream(device=self.device, samplerate=self.fs,
-                                     channels=self.channels, dtype="int16",
+                                     channels=b, dtype="int16",
                                      latency="high", callback=cb)
         self.stream.start()
 
@@ -341,12 +345,13 @@ class FakeCard:
 
     overflow: at that second of audio the card flags lost samples and its
     clock jumps by that many seconds; jump: the clock jumps without the flag;
+    silent: inputs (0 = first) that record nothing, as with nothing plugged in;
     lost: the card goes silent for that many seconds of wall time, then
     comes back (a new file starts); stall_writer: the writer is held for that
     many wall seconds (to fill the ring)."""
 
-    def __init__(self, fs, channels, spec):
-        self.fs, self.channels = fs, channels
+    def __init__(self, fs, channels, spec, first=0):
+        self.fs, self.channels, self.first = fs, channels, first
         self.spec = dict(spec)
         self.speed = float(self.spec.get("speed", 1))
         self.block = int(self.spec.get("block", 1024))
@@ -385,8 +390,11 @@ class FakeCard:
                     self.t += ev.pop(0)[1]
                     flag = flag or kind == "overflow"
             ph = 2 * np.pi * 1500 * (tt + audio_s)
-            block = (np.sin(ph)[:, None] * 8000).astype(np.int16).repeat(self.channels, 1)
-            callback(block, n, self.t + 1000.0, self.t + 1000.05, flag)
+            block = (np.sin(ph)[:, None] * 8000).astype(np.int16).repeat(
+                self.first + self.channels, 1)
+            for c in self.spec.get("silent", []):     # inputs with nothing plugged in
+                block[:, c] = 0
+            callback(block[:, self.first:], n, self.t + 1000.0, self.t + 1000.05, flag)
             self.t += n / self.fs
             self.sent += n
             time.sleep(n / self.fs / self.speed)
@@ -400,12 +408,16 @@ class FakeCard:
 # --- recorder -----------------------------------------------------------------
 class Recorder:
     def __init__(self, folder, prefix="spoletta", device=None, fs=48000, channels=1,
-                 duration=None, notes=None, card=None, ring_seconds=RING_SECONDS):
+                 duration=None, notes=None, card=None, ring_seconds=RING_SECONDS, first=0):
         self.folder, self.prefix = folder, prefix
-        self.fs, self.channels = int(fs), int(channels)
+        self.fs, self.channels, self.first_input = int(fs), int(channels), int(first)
         self.duration = duration
         self.notes = dict(notes or {})
-        self.card = card or SoundCard(device, self.fs, self.channels)
+        self.card = card or SoundCard(device, self.fs, self.channels, self.first_input)
+        self.ch_peak = np.zeros(self.channels, np.int32)   # per recorded channel
+        self.ch_frames = 0
+        self.silent = []         # recorded channels (0 = first) found silent
+        self.silent_warning = None
         self.ring = Ring(int(ring_seconds * self.fs), self.channels)
         self.stop_flag = threading.Event()
         self.reason = None
@@ -520,7 +532,9 @@ class Recorder:
         sync = {True: "synchronised (NTP)", False: "NOT synchronised",
                 None: "synchronisation unknown"}[self.clock_sync]
         lines = [f"Recorded by Spoletta {__version__} from {self.device_name}, "
-                 f"{self.fs} Hz, {self.channels} channel(s); computer clock {sync}."]
+                 f"{self.inputs_text()}, {self.fs} Hz; computer clock {sync}."]
+        if self.silent:
+            lines.append(self.silent_text() + ".")
         if not final:
             lines.append("Recording in progress (or interrupted).")
         elif self.cur.get("ended"):
@@ -568,6 +582,9 @@ class Recorder:
                     self.wav.write(v)
                     a = np.abs(v.astype(np.int32))
                     win_peak = max(win_peak, int(a.max()) if a.size else 0)
+                    if len(a):
+                        np.maximum(self.ch_peak, a.max(axis=0), out=self.ch_peak)
+                        self.ch_frames += len(a)
                     win_sq += float(np.square(v, dtype=np.float64).sum())
                     win_n += v.size
                     self.clipped += int(np.count_nonzero(a >= 32767))
@@ -584,6 +601,13 @@ class Recorder:
                 self.error = f"cannot write {self.wav.path}: {e}"
                 self.stop_flag.set()
                 break
+            if not self.silent and self.ch_frames >= SILENT_AFTER * self.fs:
+                self.silent = [c for c in range(self.channels)
+                               if self.ch_peak[c] < SILENT_PEAK]
+                if self.silent:
+                    self.silent_warning = self.silent_text() + (
+                        ": is the radio plugged into another input? Choose it in the "
+                        "window (Input) or with --input")
             if time.monotonic() - last_level >= 0.25 and win_n:
                 self.peak = win_peak
                 self.rms_db = 10 * np.log10(win_sq / win_n / 32768.0 ** 2 + 1e-12)
@@ -667,6 +691,15 @@ class Recorder:
             return True
         return False
 
+    def inputs_text(self):
+        a, b = self.first_input + 1, self.first_input + self.channels
+        return f"input {a}" if a == b else f"inputs {a}-{b}"
+
+    def silent_text(self):
+        names = ", ".join(str(self.first_input + c + 1) for c in self.silent)
+        return (f"input {names} records silence" if len(self.silent) == 1
+                else f"inputs {names} record silence")
+
     def _wait(self, s):
         self.stop_flag.wait(s)
         return not self.stop_flag.is_set()
@@ -685,6 +718,7 @@ class Recorder:
             pid=os.getpid(), version=__version__, state=self.state,
             heartbeat=time.time(), started=self.started, finished=self.state == "stopped",
             device=self.device_name, fs=self.fs, channels=self.channels,
+            inputs=self.inputs_text(), silent=[self.first_input + c + 1 for c in self.silent],
             file=self.wav.path if self.wav else (cur["path"] if cur else None),
             data_start=self.wav.data_start if self.wav else None,
             files=[f["path"] for f in self.files],
@@ -695,7 +729,9 @@ class Recorder:
             losses=len(losses), lost_seconds=sum(d for _, d, _ in losses),
             unknown_losses=unknown, ring_used=self.ring.available() / self.ring.size,
             free=self.free, clock_synchronised=self.clock_sync,
-            warning=self.warning, error=self.error, reason=self.reason)
+            warning="; ".join(w for w in (getattr(self, "silent_warning", None),
+                                          self.warning) if w) or None,
+            error=self.error, reason=self.reason)
 
 
 # --- running it ---------------------------------------------------------------
@@ -743,7 +779,7 @@ def recover_interrupted(say=print):
 
 
 def record(folder, prefix="spoletta", device=None, fs=None, channels=1, duration=None,
-           notes=None, say=print):
+           notes=None, say=print, first=0):
     """Record until a stop (Ctrl+C, SIGTERM, the stop file), the duration, a
     full disk or a write error. Returns the recorder."""
     if is_running():
@@ -757,17 +793,21 @@ def record(folder, prefix="spoletta", device=None, fs=None, channels=1, duration
     if fake:
         spec = json.loads(fake)
         fs = int(fs or 48000)
-        card = FakeCard(fs, channels, spec)
+        card = FakeCard(fs, channels, spec, first)
     else:
         try:
             import sounddevice as sd
         except (ImportError, OSError) as e:
             raise RuntimeError(f"recording needs sounddevice and PortAudio ({e}), e.g.\n"
                                "  pipx install 'spoletta[gui]'")
+        info = sd.query_devices(device, "input")
+        if first + channels > info["max_input_channels"]:
+            raise RuntimeError(f"{info['name']} has {info['max_input_channels']} input(s): "
+                               f"cannot record input {first + channels}")
         if fs is None:
-            fs = int(sd.query_devices(device, "input")["default_samplerate"])
-        card = SoundCard(device, int(fs), channels)
-    rec = Recorder(folder, prefix, device, fs, channels, duration, notes, card)
+            fs = int(info["default_samplerate"])
+        card = SoundCard(device, int(fs), channels, first)
+    rec = Recorder(folder, prefix, device, fs, channels, duration, notes, card, first=first)
     if fake:
         stall = json.loads(fake).get("stall_writer")
         if stall:
@@ -902,8 +942,10 @@ def command(a):
     device = a.device
     if device is not None and device.isdigit():
         device = int(device)
+    if a.input < 1:
+        sys.exit("--input counts from 1")
     rec = record(a.output, a.satellite or "spoletta", device, a.rate, a.channels,
-                        parse_duration(a.duration), notes)
+                 parse_duration(a.duration), notes, first=a.input - 1)
     st = rec.status()
     print(record_status_text(st, False))
     if rec.error:
@@ -915,7 +957,8 @@ def record_status_text(st, running):
     for p in st.get("files", []):
         out.append(f"  {p}")
     out.append(f"Recorded {st.get('seconds', 0):.1f} s from {st.get('device')} "
-               f"({st.get('fs')} Hz, {st.get('channels')} channel(s))")
+               f"({st.get('inputs') or str(st.get('channels')) + ' channel(s)'}, "
+               f"{st.get('fs')} Hz)")
     if st.get("losses"):
         out.append(f"Losses filled with silence: {st['losses']} "
                    f"({st.get('lost_seconds', 0):.3f} s); see the notes of the recording")
@@ -937,7 +980,11 @@ def add_arguments(p):
     p.add_argument("--device", help="input: number or part of the name "
                                     "(spoletta record --list-devices)")
     p.add_argument("--rate", type=int, help="sample rate (default: the sound card's own)")
-    p.add_argument("--channels", type=int, default=1, help="channels (default 1)")
+    p.add_argument("--input", type=int, default=1, metavar="N",
+                   help="sound card input to record, from 1 (default 1; on a stereo "
+                        "input 1 is left, 2 is right)")
+    p.add_argument("--channels", type=int, default=1,
+                   help="how many inputs from --input on (default 1; 2 for both sides)")
     p.add_argument("--duration", help="stop after this long (e.g. 900, 15m, 1h30m)")
     p.add_argument("--list-devices", action="store_true", help="list the sound card inputs")
     p.add_argument("--status", action="store_true", help="show the recorder's status")
